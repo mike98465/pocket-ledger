@@ -165,3 +165,70 @@ test('monthSpending：只算該月支出', async () => {
   assert.equal(r.total, 170);
   assert.deepEqual(r.byCategory, { traffic: 50, food: 120 });
 });
+
+test('periodSummary：含頭尾月份；monthSummary 結果不變', async () => {
+  const { periodSummary } = await import('../js/core.js');
+  const p = periodSummary(txs, '2026-10', '2026-11', cats);
+  assert.equal(p.expense, 250);
+  assert.equal(p.income, 411);
+  assert.equal(p.items.length, 4);
+  assert.equal(periodSummary(txs, '2026-11', '2026-11', cats).expense, monthSummary(txs, '2026-11', cats).expense);
+});
+
+test('periodRange／periodLabel：各區間的起訖與標題', async () => {
+  const { periodRange, periodLabel } = await import('../js/core.js');
+  assert.deepEqual(periodRange('1', '2026-11'), { startKey: '2026-11', endKey: '2026-11', months: 1 });
+  assert.deepEqual(periodRange('3', '2026-11'), { startKey: '2026-09', endKey: '2026-11', months: 3 });
+  assert.deepEqual(periodRange('12', '2026-11'), { startKey: '2025-12', endKey: '2026-11', months: 12 });
+  assert.deepEqual(periodRange('36', '2026-11').startKey, '2023-12');
+  assert.deepEqual(periodRange('all', '2026-11', txs), { startKey: '2026-10', endKey: '2026-11', months: 2 });
+  assert.deepEqual(periodRange('all', '2026-11', []), { startKey: '2026-11', endKey: '2026-11', months: 1 });
+  assert.equal(periodLabel('2026-11', '2026-11'), '2026年11月');
+  assert.equal(periodLabel('2026-09', '2026-11'), '2026年9月–11月');
+  assert.equal(periodLabel('2025-12', '2026-11'), '2025年12月–2026年11月');
+});
+
+test('evalExpression：加減乘除、先乘除後加減、四捨五入', async () => {
+  const { evalExpression } = await import('../js/core.js');
+  const v = (e, c = 'TWD') => evalExpression(e, c).minor;
+  assert.equal(v('120'), 120);
+  assert.equal(v('120+35'), 155);
+  assert.equal(v('500−120'), 380);
+  assert.equal(v('65×3'), 195);
+  assert.equal(v('1000÷3'), 333);
+  assert.equal(v('100+20×3'), 160); // 先乘除
+  assert.equal(v('100−20÷4'), 95);
+  assert.equal(v('120+'), 120); // 結尾符號忽略
+  assert.equal(v('12.5+0.25', 'USD'), 1275);
+  assert.equal(v('0.1+0.2', 'USD'), 30); // 浮點誤差
+  assert.equal(v('10÷3', 'USD'), 333);
+  assert.equal(evalExpression('5÷0', 'TWD').error, '不能除以 0');
+  assert.equal(evalExpression('50−80', 'TWD').minor, null);
+  assert.equal(evalExpression('50−80', 'TWD').error, '金額要大於 0');
+  assert.equal(evalExpression('', 'TWD').minor, null);
+  assert.equal(evalExpression('+5', 'TWD').error, '算式有誤');
+  assert.equal(evalExpression('5++5', 'TWD').error, '算式有誤');
+});
+
+test('suggestTitles：分類最近 3 個；打字時找相似、依次數排序', async () => {
+  const { suggestTitles } = await import('../js/core.js');
+  let n = 0;
+  const mk = (note, categoryId, amount, date) => ({ id: String(++n), type: 'expense', note, categoryId, categoryName: categoryId, amount, currency: 'TWD', twd: amount, date, createdAt: String(n).padStart(3, '0') });
+  const list = [
+    mk('星巴克拿鐵', 'food', 65, '2026-11-01'),
+    mk('午餐便當', 'food', 95, '2026-11-02'),
+    mk('星巴克拿鐵', 'food', 70, '2026-11-03'),
+    mk('牛肉麵', 'food', 180, '2026-11-04'),
+    mk('拿鐵外帶', 'food', 55, '2026-11-05'),
+    mk('高鐵', 'traffic', 1280, '2026-11-06'),
+    mk('', 'food', 10, '2026-11-07'),
+  ];
+  const recent = suggestTitles(list, { type: 'expense', categoryId: 'food' });
+  assert.deepEqual(recent.map((s) => s.title), ['拿鐵外帶', '牛肉麵', '星巴克拿鐵']);
+  assert.equal(recent[2].amount, 70); // 取最近一次的金額
+  const typed = suggestTitles(list, { type: 'expense', categoryId: 'traffic', query: '拿鐵' });
+  assert.deepEqual(typed.map((s) => [s.title, s.count]), [['星巴克拿鐵', 2], ['拿鐵外帶', 1]]); // 跨分類、次數多的在前
+  assert.equal(typed[0].categoryId, 'food');
+  assert.deepEqual(suggestTitles(list, { type: 'expense', query: '星巴克拿鐵' }), []); // 完全相同不列
+  assert.deepEqual(suggestTitles(list, { type: 'income', categoryId: 'food' }), []);
+});

@@ -2,6 +2,7 @@ import {
   CURRENCIES, parseAmount, formatMoney, formatMinor, minorToInput, toTwd,
   localDate, monthKey, shiftMonth, monthSummary, toCsv, fromCsv, needsBackupReminder, draftProblem,
   SORT_MODES, sortItems, isDateSort, budgetStatus, budgetCrossing, monthSpending, BUDGET_WARN_RATIO,
+  periodSummary, periodRange, periodLabel, RANGE_MODES, evalExpression, hasOperator, suggestTitles,
 } from './core.js';
 import * as store from './store.js';
 import {
@@ -10,7 +11,7 @@ import {
 
 const RATE_URL = 'https://open.er-api.com/v6/latest/USD';
 const RATE_MAX_AGE = 6 * 3600 * 1000;
-const APP_VERSION = 'v9'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
+const APP_VERSION = 'v10'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
 
 const $screen = document.getElementById('screen');
 const $sheet = document.getElementById('sheet');
@@ -21,6 +22,9 @@ const $file = document.getElementById('file-input');
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const seriesColor = (cat) => (cat?.color ? `var(--series-${cat.color})` : 'var(--series-none)');
+// 分類圖示（取代彩色圓點）；圓餅圖仍用顏色區分扇形
+const catIcon = (cat) => `<span class="cat-ic" aria-hidden="true">${cat?.icon || store.DEFAULT_ICON}</span>`;
+const iconOf = (categoryId) => catIcon(store.categoryById(categoryId));
 const WEEK = ['日', '一', '二', '三', '四', '五', '六'];
 const ICON = {
   back: '<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>',
@@ -53,7 +57,8 @@ function dayLabel(dateStr) {
   const today = localDate();
   const yest = localDate(new Date(Date.now() - 86400000));
   const prefix = dateStr === today ? '今天 · ' : dateStr === yest ? '昨天 · ' : '';
-  return `${prefix}${m}月${d}日 週${wd}`;
+  const year = y === new Date().getFullYear() ? '' : `${y}年`;
+  return `${prefix}${year}${m}月${d}日 週${wd}`;
 }
 
 // ---------- 匯率 ----------
@@ -122,8 +127,35 @@ function draftCategoryId() {
   return list.some((c) => c.id === id) ? id : list[0]?.id;
 }
 
+// 金額欄可以輸入算式（120+35），以計算結果為準
 function draftAmount() {
-  return parseAmount(draft.input, draft.currency);
+  return evalExpression(draft.input, draft.currency).minor;
+}
+
+/** 算式顯示：數字加千分位，運算符號前後留空 */
+function formatExpression(expr) {
+  return expr.replace(/\d+(?:\.\d*)?/g, (n) => {
+    const [i, f] = n.split('.');
+    return Number(i).toLocaleString('en-US') + (f !== undefined ? '.' + f : '');
+  }).replace(/([+−×÷])/g, ' $1 ');
+}
+
+/** 項目建議：沒打字＝這個分類最近 3 個；有打字＝全部紀錄中相似的 */
+function suggestionsHtml() {
+  const list = suggestTitles(store.get().transactions, {
+    type: draft.type, categoryId: draftCategoryId(), query: draft.note,
+  });
+  if (!list.length) return '';
+  return `<span class="suggest-label">${draft.note.trim() ? '相似' : '最近'}</span>` + list.map((x, i) => `
+    <button class="suggest-chip" data-suggest="${i}">
+      ${iconOf(x.categoryId)}<span class="s-title">${esc(x.title)}</span><span class="s-amt num">${formatMinor(x.amount, x.currency)}</span>
+    </button>`).join('');
+}
+let lastSuggestions = [];
+function refreshSuggestions() {
+  lastSuggestions = suggestTitles(store.get().transactions, { type: draft.type, categoryId: draftCategoryId(), query: draft.note });
+  const box = $screen.querySelector('.suggest');
+  if (box) box.innerHTML = suggestionsHtml();
 }
 
 function draftIssue() {
@@ -151,12 +183,10 @@ function renderRecord() {
   const catId = draftCategoryId();
   const cur = CURRENCIES[draft.currency];
   const amt = draftAmount();
-  const display = draft.input
-    ? (() => {
-        const [i, f] = draft.input.split('.');
-        return Number(i || 0).toLocaleString('en-US') + (f !== undefined ? '.' + f : '');
-      })()
-    : '0';
+  const display = draft.input ? formatExpression(draft.input) : '0';
+  const isExpr = hasOperator(draft.input);
+  const evalResult = evalExpression(draft.input, draft.currency);
+  lastSuggestions = suggestTitles(s.transactions, { type: draft.type, categoryId: catId, query: draft.note });
 
   $screen.innerHTML = `
     <div class="record">
@@ -178,9 +208,10 @@ function renderRecord() {
       </div>
 
       <div class="card amount-box">
-        <div class="amount num ${draft.input ? draft.type : 'empty'}" aria-live="polite">
+        <div class="amount num ${draft.input ? draft.type : 'empty'} ${isExpr ? 'expr' : ''}" aria-live="polite">
           <span class="cur">${cur.symbol}</span>${display}
         </div>
+        ${isExpr ? `<div class="expr-result num ${evalResult.error ? 'bad' : ''}">${evalResult.minor != null ? `= ${formatMoney(evalResult.minor, draft.currency)}` : evalResult.error}</div>` : ''}
         ${draft.currency === 'USD' ? `
           <div class="rate-line num">
             <span>${draft.rate ? `匯率 ${draft.rate}${draft.rateEdited ? '（自訂）' : ''}${amt ? ` · ≈ ${formatMoney(toTwd(amt, 'USD', draft.rate), 'TWD')}` : ''}` : '取得匯率中…'}</span>
@@ -193,19 +224,22 @@ function renderRecord() {
         <label class="title-input"><input type="text" id="d-note" placeholder="${draft.type === 'expense' ? '買了什麼？例如：午餐便當' : '什麼收入？例如：VOO 股息'}" value="${esc(draft.note)}" maxlength="40" enterkeyhint="done" aria-label="項目（必填）" required aria-required="true"></label>
         <label class="date-input"><input type="date" id="d-date" value="${draft.date}" max="9999-12-31" aria-label="日期"></label>
       </div>
+      <div class="suggest" aria-label="項目建議">${suggestionsHtml()}</div>
 
       <div class="cats" role="group" aria-label="分類">
         ${store.activeCategories(draft.type).map((c) => `
           <button class="cat" data-cat="${c.id}" aria-pressed="${c.id === catId}">
-            ${draft.type === 'expense' ? `<span class="dot" style="background:${seriesColor(c)}"></span>` : ''}${esc(c.name)}
+            ${catIcon(c)}${esc(c.name)}
           </button>`).join('')}
       </div>
 
       <div class="keypad">
-        ${['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((k) => `<button class="key num" data-key="${k}">${k}</button>`).join('')}
-        <button class="key" data-key="." ${draft.currency === 'TWD' ? 'disabled aria-label="台幣不用小數點"' : 'aria-label="小數點"'}>.</button>
-        <button class="key num" data-key="0">0</button>
-        <button class="key" data-key="del" aria-label="刪除">${ICON.del}</button>
+        ${[['1', '2', '3', '÷'], ['4', '5', '6', '×'], ['7', '8', '9', '−'], ['.', '0', 'del', '+']].flat().map((k) => {
+          if (k === 'del') return `<button class="key" data-key="del" aria-label="刪除">${ICON.del}</button>`;
+          if (k === '.') return `<button class="key" data-key="." ${draft.currency === 'TWD' ? 'disabled aria-label="台幣不用小數點"' : 'aria-label="小數點"'}>.</button>`;
+          if ('+−×÷'.includes(k)) return `<button class="key op" data-key="${k}" aria-label="${{ '+': '加', '−': '減', '×': '乘', '÷': '除' }[k]}">${k}</button>`;
+          return `<button class="key num" data-key="${k}">${k}</button>`;
+        }).join('')}
       </div>
       <button class="save" data-act="save" ${canSave() ? '' : 'disabled'}>${draftIssue() ?? '儲存'}</button>
     </div>`;
@@ -226,15 +260,20 @@ function renderRecord() {
 function pressKey(k) {
   const dec = CURRENCIES[draft.currency].decimals;
   let s = draft.input;
+  const seg = s.split(/[+−×÷]/).pop(); // 目前正在打的數字
   if (k === 'del') s = s.slice(0, -1);
-  else if (k === '.') {
-    if (!dec || s.includes('.')) return;
-    s = (s || '0') + '.';
+  else if ('+−×÷'.includes(k)) {
+    if (!s) return; // 不能以符號開頭
+    s = /[+−×÷]$/.test(s) ? s.slice(0, -1) + k : s.replace(/\.$/, '') + k; // 連按符號＝換符號
+    if (s.length > 40) return;
+  } else if (k === '.') {
+    if (!dec || seg.includes('.')) return;
+    s += seg ? '.' : '0.';
   } else {
-    const [i, f] = s.split('.');
+    const [i, f] = seg.split('.');
     if (f !== undefined && f.length >= dec) return;
     if (f === undefined && i.length >= 9) return;
-    s = s === '0' ? k : s + k;
+    s = seg === '0' ? s.slice(0, -1) + k : s + k;
   }
   draft.input = s;
   renderRecord();
@@ -250,11 +289,23 @@ $screen.addEventListener('click', (e) => {
     if (t.dataset.cur !== draft.currency) {
       draft.currency = t.dataset.cur;
       // 台幣不能有小數：切換時把小數拿掉
-      if (draft.currency === 'TWD') draft.input = draft.input.split('.')[0];
+      if (draft.currency === 'TWD') draft.input = draft.input.replace(/\.\d*/g, '');
     }
     return renderRecord();
   }
   if (t.dataset.cat) { draft.catByType[draft.type] = t.dataset.cat; return renderRecord(); }
+  if (t.dataset.suggest != null) {
+    const x = lastSuggestions[Number(t.dataset.suggest)];
+    if (!x) return;
+    draft.note = x.title;
+    const cat = store.categoryById(x.categoryId);
+    if (cat && !cat.archived && cat.type === draft.type) draft.catByType[draft.type] = cat.id;
+    if (!draft.input) { // 還沒輸入金額：帶入上次的金額與幣別
+      draft.currency = x.currency;
+      draft.input = minorToInput(x.amount, x.currency).replace(/\.00$/, '');
+    }
+    return renderRecord();
+  }
   const act = t.dataset.act;
   if (act === 'edit-rate') {
     const v = prompt('1 美元 = 多少新台幣？', draft.rate ?? '');
@@ -275,6 +326,7 @@ $screen.addEventListener('input', (e) => {
   if (e.target.id === 'd-note') {
     draft.note = e.target.value;
     updateSaveButton();
+    refreshSuggestions();
   }
   if (e.target.id === 'd-date' && e.target.value) draft.date = e.target.value;
 });
@@ -338,9 +390,9 @@ function budgetCard(key) {
   const s = store.get();
   const spent = monthSpending(s.transactions, key);
   const rows = [];
-  if (s.budgets.total) rows.push({ name: '總預算', used: spent.total, limit: s.budgets.total, color: null });
+  if (s.budgets.total) rows.push({ name: '總預算', used: spent.total, limit: s.budgets.total, icon: '' });
   for (const { category, limit } of store.activeCategoryBudgets()) {
-    rows.push({ name: category.name, used: spent.byCategory[category.id] || 0, limit, color: seriesColor(category) });
+    rows.push({ name: category.name, used: spent.byCategory[category.id] || 0, limit, icon: catIcon(category) });
   }
   if (!rows.length) return '';
   const label = { ok: '', warn: '⚠️ 快用完', over: '⛔ 超支' };
@@ -352,7 +404,7 @@ function budgetCard(key) {
         return `
         <div class="budget-row ${st.level}">
           <div class="budget-top">
-            <span class="name">${r.color ? `<span class="dot" style="background:${r.color}"></span>` : ''}${esc(r.name)}</span>
+            <span class="name">${r.icon}${esc(r.name)}</span>
             <span class="num nums">${formatMinor(r.used, 'TWD')} / ${formatMinor(r.limit, 'TWD')}</span>
           </div>
           <div class="bar" role="progressbar" aria-label="${esc(r.name)}預算" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(st.ratio * 100)}">
@@ -426,7 +478,7 @@ function donutSvg(byCategory, total) {
     offset += len;
     return el;
   });
-  return `<svg viewBox="0 0 200 200" role="img" aria-label="本月支出分類圓餅圖">
+  return `<svg viewBox="0 0 200 200" role="img" aria-label="支出分類圓餅圖">
     <circle cx="100" cy="100" r="${R}" fill="none" stroke="var(--fill)" stroke-width="${W}"/>
     ${segs.join('')}</svg>`;
 }
@@ -436,7 +488,7 @@ function txRow(t, showDate) {
   const [, m, d] = t.date.split('-').map(Number);
   return `
     <button class="tx" data-tx="${t.id}">
-      <span class="dot" style="background:${t.type === 'expense' ? seriesColor(store.categoryById(t.categoryId)) : 'var(--income)'}"></span>
+      <span class="tx-icon" aria-hidden="true">${store.categoryById(t.categoryId)?.icon || store.DEFAULT_ICON}</span>
       <span class="body">
         <div class="title-line">
           <span class="title">${esc(t.note || t.categoryName)}</span>
@@ -456,9 +508,14 @@ function renderStats() {
   const expenseOrder = s.categories.filter((c) => c.type === 'expense');
   // 圓餅圖順序 = 分類清單順序（「其他」最後），顏色跟分類走
   const ordered = [...expenseOrder.filter((c) => c.name !== '其他'), ...expenseOrder.filter((c) => c.name === '其他')];
-  const sum = monthSummary(s.transactions, ui.month, ordered);
-  const [y, m] = ui.month.split('-').map(Number);
-  const isThisMonth = ui.month === monthKey(localDate());
+  const rangeMode = s.meta.rangeMode in RANGE_MODES ? s.meta.rangeMode : '1';
+  const thisMonth = monthKey(localDate());
+  if (rangeMode === 'all') ui.month = thisMonth;
+  const range = periodRange(rangeMode, ui.month, s.transactions);
+  const sum = periodSummary(s.transactions, range.startKey, range.endKey, ordered);
+  const isThisMonth = ui.month >= thisMonth;
+  const single = range.months === 1 && rangeMode !== 'all';
+  const periodWord = single ? '這個月' : '這段期間';
   if (ui.focusCat && !sum.byCategory.some((c) => c.categoryId === ui.focusCat)) ui.focusCat = null;
   const focus = sum.byCategory.find((c) => c.categoryId === ui.focusCat);
 
@@ -477,20 +534,24 @@ function renderStats() {
 
   $screen.innerHTML = `
     <div class="month-nav">
-      <h1>${y}年${m}月</h1>
+      <h1 class="${single ? '' : 'long'}">${periodLabel(range.startKey, range.endKey)}</h1>
+      ${rangeMode === 'all' ? '' : `
       <div class="arrows">
-        <button class="icon-btn" data-month="-1" aria-label="上個月">${ICON.back}</button>
-        <button class="icon-btn" data-month="1" aria-label="下個月" ${isThisMonth ? 'disabled' : ''}>${ICON.fwd}</button>
-      </div>
+        <button class="icon-btn" data-month="-1" aria-label="上一段期間">${ICON.back}</button>
+        <button class="icon-btn" data-month="1" aria-label="下一段期間" ${isThisMonth ? 'disabled' : ''}>${ICON.fwd}</button>
+      </div>`}
+    </div>
+    <div class="seg range-seg" role="group" aria-label="時間區間">
+      ${Object.entries(RANGE_MODES).map(([k, label]) => `<button data-range="${k}" aria-pressed="${k === rangeMode}">${label}</button>`).join('')}
     </div>
 
     <div class="tiles">
       <div class="card tile"><div class="label">收入 NT$</div><div class="value num" style="color:var(--income)">${formatMinor(sum.income, 'TWD')}</div></div>
-      <div class="card tile"><div class="label">支出 NT$</div><div class="value num">${formatMinor(sum.expense, 'TWD')}</div></div>
-      <div class="card tile"><div class="label">結餘 NT$</div><div class="value num" style="color:${sum.balance < 0 ? 'var(--expense)' : 'var(--text)'}">${sum.balance < 0 ? '-' : ''}${formatMinor(Math.abs(sum.balance), 'TWD')}</div></div>
+      <div class="card tile"><div class="label">支出 NT$</div><div class="value num" style="color:var(--expense)">${formatMinor(sum.expense, 'TWD')}</div></div>
+      <div class="card tile"><div class="label">結餘 NT$</div><div class="value num" style="color:${sum.balance < 0 ? 'var(--expense)' : 'var(--income)'}">${sum.balance < 0 ? '-' : ''}${formatMinor(Math.abs(sum.balance), 'TWD')}</div></div>
     </div>
 
-    ${budgetCard(ui.month)}
+    ${single ? budgetCard(ui.month) : ''}
 
     <h2>支出分類（美金已換算台幣）</h2>
     <div class="card chart-card">
@@ -507,11 +568,11 @@ function renderStats() {
           ${sum.byCategory.map((c) => `
             <li data-focus="${c.categoryId}" class="${ui.focusCat === c.categoryId ? 'on' : ''}">
               <span class="swatch" style="background:${seriesColor(store.categoryById(c.categoryId))}"></span>
-              <span class="name">${esc(c.name)}</span>
+              <span class="name">${iconOf(c.categoryId)}${esc(c.name)}</span>
               <span class="pct num">${((c.twd / sum.expense) * 100).toFixed(0)}%</span>
               <span class="amt num">${formatMoney(c.twd, 'TWD')}</span>
             </li>`).join('')}
-        </ul>` : '<div class="empty-state">這個月還沒有支出</div>'}
+        </ul>` : `<div class="empty-state">${periodWord}還沒有支出</div>`}
     </div>
 
     <div class="list-head">
@@ -523,9 +584,9 @@ function renderStats() {
         </select>
       </label>
     </div>
-    ${!sorted.length ? '<div class="card empty-state">這個月還沒有紀錄。到「記帳」記第一筆吧！</div>'
+    ${!sorted.length ? `<div class="card empty-state">${periodWord}還沒有紀錄。到「記帳」記第一筆吧！</div>`
       : isDateSort(sortMode) ? days.map((d) => `
-      <div class="day-head"><span>${dayLabel(d.date)}</span><span class="num">${d.net >= 0 ? '+' : ''}${formatMoney(d.net, 'TWD')}</span></div>
+      <div class="day-head"><span>${dayLabel(d.date)}</span><span class="num" style="color:${d.net < 0 ? 'var(--expense)' : 'var(--income)'}">${d.net >= 0 ? '+' : ''}${formatMoney(d.net, 'TWD')}</span></div>
       <div class="card list">${d.items.map((t) => txRow(t, false)).join('')}</div>`).join('')
       : `<div class="card list" style="margin-top:6px">${sorted.map((t) => txRow(t, true)).join('')}</div>`}
   `;
@@ -547,7 +608,14 @@ $screen.addEventListener('change', (e) => {
 $screen.addEventListener('click', (e) => {
   if (ui.tab !== 'stats') return;
   const m = e.target.closest('[data-month]');
-  if (m) { ui.month = shiftMonth(ui.month, Number(m.dataset.month)); ui.focusCat = null; return renderStats(); }
+  if (m) { shiftPeriod(Number(m.dataset.month)); return; }
+  const r = e.target.closest('[data-range]');
+  if (r) {
+    store.setMeta({ rangeMode: r.dataset.range }); // 記住選擇
+    ui.month = monthKey(localDate());
+    ui.focusCat = null;
+    return renderStats();
+  }
   const f = e.target.closest('[data-focus]');
   if (f) { ui.focusCat = ui.focusCat === f.dataset.focus ? null : f.dataset.focus; return renderStats(); }
   const tx = e.target.closest('[data-tx]');
@@ -562,12 +630,48 @@ $screen.addEventListener('touchend', (e) => {
   const dx = e.changedTouches[0].clientX - touchX;
   touchX = null;
   if (Math.abs(dx) < 70) return;
-  const next = shiftMonth(ui.month, dx < 0 ? 1 : -1);
-  if (next > monthKey(localDate())) return;
-  ui.month = next;
+  shiftPeriod(dx < 0 ? 1 : -1);
+});
+
+/** 往前／往後移動一整段區間（「全部」不能移動；不能超過這個月） */
+function shiftPeriod(dir) {
+  const mode = store.get().meta.rangeMode in RANGE_MODES ? store.get().meta.rangeMode : '1';
+  if (mode === 'all') return;
+  const next = shiftMonth(ui.month, dir * Number(mode));
+  const thisMonth = monthKey(localDate());
+  if (dir > 0 && ui.month >= thisMonth) return;
+  ui.month = next > thisMonth ? thisMonth : next;
   ui.focusCat = null;
   renderStats();
-});
+}
+
+// ---------- 圖示選擇 ----------
+
+/** 跳出圖示格子讓使用者挑；回傳選到的圖示，取消回傳 null */
+function pickIcon(title, current) {
+  return new Promise((resolve) => {
+    $sheet.innerHTML = `
+      <div class="sheet-inner">
+        <div class="sheet-head">
+          <button type="button" data-icon-act="cancel">取消</button>
+          <h3 tabindex="-1" autofocus>${esc(title)}</h3>
+          <span style="width:2em"></span>
+        </div>
+        <div class="card icon-grid">
+          ${store.ICON_CHOICES.map((ic) => `<button type="button" class="icon-cell ${ic === current ? 'on' : ''}" data-icon-pick="${ic}">${ic}</button>`).join('')}
+        </div>
+      </div>`;
+    const done = (v) => { $sheet.onclick = null; $sheet.onclose = null; if ($sheet.open) $sheet.close(); resolve(v); };
+    $sheet.onclick = (e) => {
+      const p = e.target.closest('[data-icon-pick]');
+      if (p) return done(p.dataset.iconPick);
+      if (e.target.closest('[data-icon-act="cancel"]') || e.target === $sheet) done(null);
+    };
+    $sheet.onclose = () => resolve(null);
+    $sheet.onchange = null;
+    $sheet.showModal();
+  });
+}
 
 // ---------- 編輯面板 ----------
 
@@ -603,7 +707,7 @@ function openEditor(id) {
           ${e.currency === 'USD' ? `<label class="field"><span>匯率</span>
             <input id="e-rate" class="num" inputmode="decimal" value="${e.rate ?? ''}" placeholder="1 USD = ? TWD"></label>` : ''}
           <label class="field"><span>分類</span>
-            <select id="e-cat">${options.map((c) => `<option value="${c.id}" ${c.id === e.categoryId ? 'selected' : ''}>${esc(c.name)}${c.archived ? '（已刪除）' : ''}</option>`).join('')}</select>
+            <select id="e-cat">${options.map((c) => `<option value="${c.id}" ${c.id === e.categoryId ? 'selected' : ''}>${c.icon || ''} ${esc(c.name)}${c.archived ? '（已刪除）' : ''}</option>`).join('')}</select>
           </label>
           <label class="field"><span>日期</span><input id="e-date" type="date" value="${e.date}"></label>
           <label class="field"><span>項目</span><input id="e-note" value="${esc(e.note)}" maxlength="40" placeholder="必填" required></label>
@@ -702,7 +806,7 @@ function renderSettings() {
       </button>
       ${store.activeCategories('expense').map((c) => `
         <button class="row" data-budget="${c.id}">
-          <span class="dot" style="background:${seriesColor(c)}"></span>
+          ${catIcon(c)}
           <span class="grow">${esc(c.name)}</span>
           <span class="detail num">${s.budgets.byCategory[c.id] ? formatMoney(s.budgets.byCategory[c.id], 'TWD') : '未設定'}</span>
           <span class="link">設定</span>
@@ -718,7 +822,7 @@ function renderSettings() {
     <div class="card group">
       ${cats.map((c) => `
         <div class="row">
-          ${settingsUi.catType === 'expense' ? `<span class="dot" style="background:${seriesColor(c)}"></span>` : ''}
+          <button class="icon-pick" data-icon="${c.id}" aria-label="更換「${esc(c.name)}」的圖示">${c.icon || store.DEFAULT_ICON}</button>
           <span class="grow">${esc(c.name)}</span>
           <button class="link" data-rename="${c.id}">改名</button>
           <button class="del" data-archive="${c.id}">刪除</button>
@@ -831,7 +935,19 @@ $screen.addEventListener('click', async (e) => {
   if (act === 'add-cat') {
     const name = prompt(settingsUi.catType === 'expense' ? '新增支出分類' : '新增收入分類');
     if (name == null) return;
-    return safe(() => { store.addCategory(settingsUi.catType, name); renderSettings(); });
+    let added = false;
+    safe(() => { store.addCategory(settingsUi.catType, name); added = true; });
+    if (!added) return;
+    const c = store.activeCategories(settingsUi.catType).find((x) => x.name === name.trim());
+    const icon = await pickIcon(`「${c.name}」要用哪個圖示？`, c.icon);
+    if (icon) store.setCategoryIcon(c.id, icon);
+    return renderSettings();
+  }
+  if (b.dataset.icon) {
+    const c = store.categoryById(b.dataset.icon);
+    const icon = await pickIcon(`「${c.name}」要用哪個圖示？`, c.icon);
+    if (icon) { store.setCategoryIcon(c.id, icon); renderSettings(); }
+    return;
   }
   if (act === 'export') return exportCsv();
   if (act === 'backup-full') return exportFull();

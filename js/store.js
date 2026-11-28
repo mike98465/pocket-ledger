@@ -10,6 +10,22 @@ const DEFAULT_CATEGORIES = [
   ['income', '薪資'], ['income', '獎金'], ['income', '投資'], ['income', '其他'],
 ];
 
+// 分類圖示：預設分類依名稱配圖示；自訂分類可從 ICON_CHOICES 挑
+export const DEFAULT_ICON = '🏷️';
+const DEFAULT_ICONS = {
+  expense: { 餐飲: '🍜', 交通: '🚇', 購物: '🛍️', 居家: '🏠', 娛樂: '🎬', 醫療: '💊', 學習: '📚', 其他: '📦' },
+  income: { 薪資: '💼', 獎金: '🎁', 投資: '📈', 其他: '💰' },
+};
+export const ICON_CHOICES = [
+  '🍜', '🍱', '☕', '🧋', '🍺', '🍰', '🛒', '🍎',
+  '🚇', '🚌', '🚕', '🚗', '⛽', '🅿️', '✈️', '🏨',
+  '🛍️', '👕', '💄', '💇', '🏠', '💡', '💧', '📱',
+  '🌐', '🎬', '🎮', '🎵', '⚽', '📚', '✏️', '💻',
+  '💊', '🏥', '🐾', '👶', '🎁', '💝', '🧾', '💳',
+  '🏦', '📦', '🏷️', '💼', '💰', '📈', '🧧', '💵',
+];
+const iconFor = (type, name) => DEFAULT_ICONS[type]?.[name] || DEFAULT_ICON;
+
 export function uid() {
   if (globalThis.crypto?.randomUUID) return crypto.randomUUID();
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
@@ -25,6 +41,7 @@ function defaults() {
       name,
       // 「其他」用灰色；其餘支出分類依序取色，顏色跟著分類一輩子
       color: type === 'expense' && name !== '其他' ? ++slot : null,
+      icon: iconFor(type, name),
       archived: false,
     })),
     transactions: [],
@@ -58,6 +75,7 @@ function migrate() {
   if (!state.budgets) state.budgets = { total: null, byCategory: {} };
   if (!state.budgets.byCategory) state.budgets.byCategory = {};
   if (!state.security) state.security = defaultSecurity();
+  for (const c of state.categories) if (!c.icon) c.icon = iconFor(c.type, c.name); // v10 之前沒有圖示
 }
 
 // 開啟密碼設定：只屬於這支手機，不放進完整備份
@@ -90,16 +108,17 @@ function nextColor(type) {
   return null; // 色盤用完 → 灰色，不自動生新顏色
 }
 
-export function addCategory(type, name) {
+export function addCategory(type, name, icon) {
   name = name.trim();
   if (!name) throw new Error('名稱不能空白');
   const same = state.categories.find((c) => c.type === type && c.name === name);
   if (same && !same.archived) throw new Error('已經有這個分類了');
   if (same) {
     same.archived = false;
+    if (icon) same.icon = icon;
     if (same.color == null) same.color = nextColor(type);
   } else {
-    state.categories.push({ id: uid(), type, name, color: nextColor(type), archived: false });
+    state.categories.push({ id: uid(), type, name, color: nextColor(type), icon: icon || iconFor(type, name), archived: false });
   }
   save();
 }
@@ -121,6 +140,11 @@ export function archiveCategory(id) {
   const c = categoryById(id);
   if (activeCategories(c.type).length <= 1) throw new Error('至少要保留一個分類');
   c.archived = true;
+  save();
+}
+
+export function setCategoryIcon(id, icon) {
+  categoryById(id).icon = icon;
   save();
 }
 
@@ -176,7 +200,7 @@ export function importRecords(records) {
     let c = state.categories.find((x) => x.type === r.type && x.name === r.categoryName && !x.archived)
       || state.categories.find((x) => x.type === r.type && x.name === r.categoryName);
     if (!c) {
-      c = { id: uid(), type: r.type, name: r.categoryName, color: nextColor(r.type), archived: false };
+      c = { id: uid(), type: r.type, name: r.categoryName, color: nextColor(r.type), icon: iconFor(r.type, r.categoryName), archived: false };
       state.categories.push(c);
     }
     const rec = { ...r, id: r.id || uid(), categoryId: c.id, categoryName: c.name };
@@ -231,7 +255,7 @@ export function exportBackup() {
     exportedAt: new Date().toISOString(),
     categories: state.categories,
     budgets: state.budgets,
-    settings: { sortMode: state.meta.sortMode ?? null },
+    settings: { sortMode: state.meta.sortMode ?? null, rangeMode: state.meta.rangeMode ?? null },
     transactions: state.transactions,
   };
 }
@@ -280,6 +304,8 @@ export function restoreBackup(raw) {
   }
   state.budgets = { total: data.budgets?.total > 0 ? data.budgets.total : null, byCategory };
   if (data.settings?.sortMode) state.meta.sortMode = data.settings.sortMode;
+  if (data.settings?.rangeMode) state.meta.rangeMode = data.settings.rangeMode;
+  migrate(); // 舊備份的分類沒有圖示
 
   const ids = new Set(state.transactions.map((t) => t.id));
   const prints = new Set(state.transactions.map(fingerprint));

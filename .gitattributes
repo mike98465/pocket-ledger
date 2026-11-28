@@ -1,0 +1,3 @@
+# 文字檔一律 LF；圖片是二進位檔，不轉換
+* text=auto eol=lf
+*.png binary

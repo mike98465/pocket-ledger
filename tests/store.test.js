@@ -209,3 +209,39 @@ test('eraseAll：清除後重新載入是全新資料', () => {
   store.load();
   assert.equal(store.get().transactions.length, 0);
 });
+
+test('分類圖示：預設分類有對應圖示；新增可指定；舊資料自動補上', () => {
+  assert.equal(expenseCat('餐飲').icon, '🍜');
+  assert.equal(store.activeCategories('income').find((c) => c.name === '投資').icon, '📈');
+  store.addCategory('expense', '寵物', '🐾');
+  store.addCategory('expense', '雜支');
+  assert.equal(expenseCat('寵物').icon, '🐾');
+  assert.equal(expenseCat('雜支').icon, store.DEFAULT_ICON);
+  store.setCategoryIcon(expenseCat('雜支').id, '🧾');
+  assert.equal(expenseCat('雜支').icon, '🧾');
+
+  const old = JSON.parse(mem.get('pocket-ledger.v1'));
+  for (const c of old.categories) delete c.icon;
+  mem.set('pocket-ledger.v1', JSON.stringify(old));
+  store.load();
+  assert.equal(expenseCat('交通').icon, '🚇');
+  assert.equal(expenseCat('寵物').icon, store.DEFAULT_ICON); // 自訂分類對不到名稱就用預設
+});
+
+test('完整備份：圖示與統計區間會一起備份還原；舊備份沒有圖示也會補上', () => {
+  store.setCategoryIcon(expenseCat('餐飲').id, '🍱');
+  store.setMeta({ rangeMode: '6' });
+  const backup = JSON.parse(JSON.stringify(store.exportBackup()));
+  mem.clear();
+  store.load();
+  store.restoreBackup(backup);
+  assert.equal(expenseCat('餐飲').icon, '🍱');
+  assert.equal(store.get().meta.rangeMode, '6');
+
+  const oldBackup = JSON.parse(JSON.stringify(backup));
+  for (const c of oldBackup.categories) delete c.icon;
+  mem.clear();
+  store.load();
+  store.restoreBackup(oldBackup);
+  assert.ok(store.get().categories.every((c) => c.icon));
+});

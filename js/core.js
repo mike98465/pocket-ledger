@@ -58,12 +58,12 @@ export function shiftMonth(key, delta) {
 }
 
 /**
- * 某月統計。回傳 { income, expense, balance, byCategory: [{categoryId, name, twd}], items }
+ * 區間統計（含頭尾兩個月）。回傳 { income, expense, balance, byCategory: [{categoryId, name, twd}], items }
  * byCategory 只含支出，依「分類清單順序」排列（顏色跟著分類走，不跟排名走）。
  */
-export function monthSummary(transactions, key, categories = []) {
+export function periodSummary(transactions, startKey, endKey, categories = []) {
   const items = transactions
-    .filter((t) => monthKey(t.date) === key)
+    .filter((t) => { const k = monthKey(t.date); return k >= startKey && k <= endKey; })
     .sort((a, b) => (b.date + b.createdAt).localeCompare(a.date + a.createdAt));
   let income = 0;
   let expense = 0;
@@ -82,6 +82,114 @@ export function monthSummary(transactions, key, categories = []) {
     (a, b) => (order.get(a.categoryId) ?? 1e9) - (order.get(b.categoryId) ?? 1e9),
   );
   return { income, expense, balance: income - expense, byCategory, items };
+}
+
+/** 單月統計（periodSummary 的特例） */
+export function monthSummary(transactions, key, categories = []) {
+  return periodSummary(transactions, key, key, categories);
+}
+
+// ---------- 時間區間 ----------
+
+/** 統計頁可選的區間：值是月數，'all'＝從開始記帳到現在 */
+export const RANGE_MODES = { 1: '1個月', 3: '3個月', 6: '6個月', 12: '1年', 36: '3年', all: '全部' };
+
+/**
+ * 算出區間的起訖月份。endKey 是區間最後一個月；'all' 從最早一筆紀錄的月份到 endKey。
+ * 回傳 { startKey, endKey, months }
+ */
+export function periodRange(mode, endKey, transactions = []) {
+  if (mode === 'all') {
+    const first = transactions.reduce((min, t) => (monthKey(t.date) < min ? monthKey(t.date) : min), endKey);
+    const [y1, m1] = first.split('-').map(Number);
+    const [y2, m2] = endKey.split('-').map(Number);
+    return { startKey: first, endKey, months: (y2 - y1) * 12 + (m2 - m1) + 1 };
+  }
+  const n = Number(mode) || 1;
+  return { startKey: shiftMonth(endKey, -(n - 1)), endKey, months: n };
+}
+
+/** 區間標題：2026年11月、2026年9月–11月、2025年12月–2026年11月 */
+export function periodLabel(startKey, endKey) {
+  const [y1, m1] = startKey.split('-').map(Number);
+  const [y2, m2] = endKey.split('-').map(Number);
+  if (startKey === endKey) return `${y2}年${m2}月`;
+  if (y1 === y2) return `${y2}年${m1}月–${m2}月`;
+  return `${y1}年${m1}月–${y2}年${m2}月`;
+}
+
+// ---------- 計算機 ----------
+
+export const OPS = { '+': '+', '−': '-', '×': '*', '÷': '/' }; // 顯示符號 → 運算
+
+/** 算式裡有沒有運算符號 */
+export const hasOperator = (expr) => /[+−×÷]/.test(expr);
+
+/**
+ * 計算金額算式（不使用 eval）。支援 + − × ÷、先乘除後加減、小數。
+ * 結尾多打的運算符號會忽略（方便邊打邊預覽）。
+ * 回傳 { minor, error }：minor 是最小單位整數（TWD 元、USD 分，四捨五入）；結果 ≤ 0 或算式錯誤時 minor 為 null。
+ */
+export function evalExpression(expr, currency) {
+  const { decimals } = CURRENCIES[currency];
+  const src = String(expr ?? '').replace(/[+−×÷]+$/, '');
+  if (!src) return { minor: null, error: '' };
+  const tokens = src.match(/\d+(?:\.\d*)?|[+−×÷]/g);
+  if (!tokens || tokens.join('') !== src) return { minor: null, error: '算式有誤' };
+  // 數字、符號要交錯出現，且以數字開頭
+  for (let i = 0; i < tokens.length; i++) {
+    const isNum = /^\d/.test(tokens[i]);
+    if (isNum !== (i % 2 === 0)) return { minor: null, error: '算式有誤' };
+  }
+  // 先乘除
+  const terms = [Number(tokens[0])];
+  const adds = [];
+  for (let i = 1; i < tokens.length; i += 2) {
+    const op = OPS[tokens[i]];
+    const n = Number(tokens[i + 1]);
+    if (op === '*') terms[terms.length - 1] *= n;
+    else if (op === '/') {
+      if (n === 0) return { minor: null, error: '不能除以 0' };
+      terms[terms.length - 1] /= n;
+    } else {
+      adds.push(op);
+      terms.push(n);
+    }
+  }
+  // 再加減
+  let total = terms[0];
+  adds.forEach((op, i) => { total = op === '+' ? total + terms[i + 1] : total - terms[i + 1]; });
+  const minor = Math.round(total * 10 ** decimals + Number.EPSILON * 10);
+  if (!Number.isFinite(minor)) return { minor: null, error: '算式有誤' };
+  if (minor <= 0) return { minor: null, error: '金額要大於 0' };
+  return { minor, error: '' };
+}
+
+// ---------- 項目建議 ----------
+
+/**
+ * 記帳時的項目建議。
+ * - query 空白：這個分類最近用過的 limit 個不同項目（新的在前）
+ * - query 有字：同類型（支出／收入）所有項目中包含這些字的，依使用次數、再依最近使用排序；完全相同的不列
+ * 回傳 [{ title, categoryId, categoryName, amount, currency, count }]（amount/currency 取最近一次）
+ */
+export function suggestTitles(transactions, { type, categoryId, query = '', limit } = {}) {
+  const q = query.trim().toLowerCase();
+  const pool = transactions
+    .filter((t) => t.type === type && t.note && t.note.trim())
+    .filter((t) => (q ? t.note.toLowerCase().includes(q) && t.note.trim().toLowerCase() !== q : t.categoryId === categoryId))
+    .sort((a, b) => (b.date + b.createdAt).localeCompare(a.date + a.createdAt));
+  const map = new Map();
+  pool.forEach((t, rank) => {
+    const key = t.note.trim();
+    const cur = map.get(key);
+    if (cur) cur.count++;
+    else map.set(key, { title: key, categoryId: t.categoryId, categoryName: t.categoryName, amount: t.amount, currency: t.currency, count: 1, rank });
+  });
+  let list = [...map.values()];
+  if (q) list.sort((a, b) => b.count - a.count || a.rank - b.rank);
+  list = list.slice(0, limit ?? (q ? 5 : 3));
+  return list.map(({ rank, ...rest }) => rest);
 }
 
 // ---------- 預算 ----------
