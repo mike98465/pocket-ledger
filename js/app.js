@@ -11,7 +11,7 @@ import {
 
 const RATE_URL = 'https://open.er-api.com/v6/latest/USD';
 const RATE_MAX_AGE = 6 * 3600 * 1000;
-const APP_VERSION = 'v11'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
+const APP_VERSION = 'v12'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
 
 const $screen = document.getElementById('screen');
 const $sheet = document.getElementById('sheet');
@@ -300,10 +300,7 @@ $screen.addEventListener('click', (e) => {
     draft.note = x.title;
     const cat = store.categoryById(x.categoryId);
     if (cat && !cat.archived && cat.type === draft.type) draft.catByType[draft.type] = cat.id;
-    if (!draft.input) { // 還沒輸入金額：帶入上次的金額與幣別
-      draft.currency = x.currency;
-      draft.input = minorToInput(x.amount, x.currency).replace(/\.00$/, '');
-    }
+    // 只帶入項目名稱與分類；金額每次可能不同，由使用者自己輸入
     return renderRecord();
   }
   const act = t.dataset.act;
