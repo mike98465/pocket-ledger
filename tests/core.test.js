@@ -232,3 +232,13 @@ test('suggestTitles：分類最近 3 個；打字時找相似、依次數排序'
   assert.deepEqual(suggestTitles(list, { type: 'expense', query: '星巴克拿鐵' }), []); // 完全相同不列
   assert.deepEqual(suggestTitles(list, { type: 'income', categoryId: 'food' }), []);
 });
+
+test('filterByCategory：只留該支出分類；沒指定就全部', async () => {
+  const { filterByCategory } = await import('../js/core.js');
+  const all = monthSummary(txs, '2026-11', cats).items;
+  const food = filterByCategory(all, 'food');
+  assert.deepEqual(food.items.map((t) => t.id), ['2']);
+  assert.deepEqual([food.count, food.total], [1, 120]);
+  assert.equal(filterByCategory(all, 'inv').count, 0); // 收入不算在支出分類裡
+  assert.equal(filterByCategory(all, null).count, all.length);
+});

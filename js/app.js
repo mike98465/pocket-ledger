@@ -2,7 +2,7 @@ import {
   CURRENCIES, parseAmount, formatMoney, formatMinor, minorToInput, toTwd,
   localDate, monthKey, shiftMonth, monthSummary, toCsv, fromCsv, needsBackupReminder, draftProblem,
   SORT_MODES, sortItems, isDateSort, budgetStatus, budgetCrossing, monthSpending, BUDGET_WARN_RATIO,
-  periodSummary, periodRange, periodLabel, RANGE_MODES, evalExpression, hasOperator, suggestTitles,
+  periodSummary, periodRange, periodLabel, RANGE_MODES, evalExpression, hasOperator, suggestTitles, filterByCategory,
 } from './core.js';
 import * as store from './store.js';
 import {
@@ -11,7 +11,7 @@ import {
 
 const RATE_URL = 'https://open.er-api.com/v6/latest/USD';
 const RATE_MAX_AGE = 6 * 3600 * 1000;
-const APP_VERSION = 'v10'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
+const APP_VERSION = 'v11'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
 
 const $screen = document.getElementById('screen');
 const $sheet = document.getElementById('sheet');
@@ -516,11 +516,14 @@ function renderStats() {
   const isThisMonth = ui.month >= thisMonth;
   const single = range.months === 1 && rangeMode !== 'all';
   const periodWord = single ? '這個月' : '這段期間';
-  if (ui.focusCat && !sum.byCategory.some((c) => c.categoryId === ui.focusCat)) ui.focusCat = null;
+  if (ui.focusCat && !store.categoryById(ui.focusCat)) ui.focusCat = null;
   const focus = sum.byCategory.find((c) => c.categoryId === ui.focusCat);
+  const focusCat = ui.focusCat ? store.categoryById(ui.focusCat) : null;
+  // 點了支出分類：明細只列出這段期間該分類的支出
+  const filtered = filterByCategory(sum.items, ui.focusCat);
 
   const sortMode = s.meta.sortMode in SORT_MODES ? s.meta.sortMode : 'newest';
-  const sorted = sortItems(sum.items, sortMode);
+  const sorted = sortItems(filtered.items, sortMode);
   // 依日期排序時按天分組；依金額排序時是一整串清單
   const days = [];
   if (isDateSort(sortMode)) {
@@ -553,7 +556,7 @@ function renderStats() {
 
     ${single ? budgetCard(ui.month) : ''}
 
-    <h2>支出分類（美金已換算台幣）</h2>
+    <h2>支出分類（點類別可篩選明細）</h2>
     <div class="card chart-card">
       ${sum.expense ? `
         <div class="donut-wrap ${focus ? 'focused' : ''}">
@@ -584,7 +587,13 @@ function renderStats() {
         </select>
       </label>
     </div>
-    ${!sorted.length ? `<div class="card empty-state">${periodWord}還沒有紀錄。到「記帳」記第一筆吧！</div>`
+    ${focusCat ? `
+      <div class="card filter-bar" role="status">
+        <span class="f-label">${catIcon(focusCat)}<b>${esc(focusCat.name)}</b></span>
+        <span class="f-sum num">${filtered.count} 筆 · <span style="color:var(--expense)">${formatMoney(filtered.total, 'TWD')}</span></span>
+        <button class="f-clear" data-clear-filter aria-label="取消篩選，顯示全部">✕ 顯示全部</button>
+      </div>` : ''}
+    ${!sorted.length ? `<div class="card empty-state">${focusCat ? `${periodWord}沒有「${esc(focusCat.name)}」的支出` : `${periodWord}還沒有紀錄。到「記帳」記第一筆吧！`}</div>`
       : isDateSort(sortMode) ? days.map((d) => `
       <div class="day-head"><span>${dayLabel(d.date)}</span><span class="num" style="color:${d.net < 0 ? 'var(--expense)' : 'var(--income)'}">${d.net >= 0 ? '+' : ''}${formatMoney(d.net, 'TWD')}</span></div>
       <div class="card list">${d.items.map((t) => txRow(t, false)).join('')}</div>`).join('')
@@ -611,13 +620,18 @@ $screen.addEventListener('click', (e) => {
   if (m) { shiftPeriod(Number(m.dataset.month)); return; }
   const r = e.target.closest('[data-range]');
   if (r) {
-    store.setMeta({ rangeMode: r.dataset.range }); // 記住選擇
+    store.setMeta({ rangeMode: r.dataset.range }); // 記住選擇；分類篩選保留
     ui.month = monthKey(localDate());
-    ui.focusCat = null;
     return renderStats();
   }
+  if (e.target.closest('[data-clear-filter]')) { ui.focusCat = null; return renderStats(); }
   const f = e.target.closest('[data-focus]');
-  if (f) { ui.focusCat = ui.focusCat === f.dataset.focus ? null : f.dataset.focus; return renderStats(); }
+  if (f) {
+    ui.focusCat = ui.focusCat === f.dataset.focus ? null : f.dataset.focus;
+    renderStats();
+    if (ui.focusCat) toast(`明細只顯示「${store.categoryById(ui.focusCat)?.name}」的支出`);
+    return;
+  }
   const tx = e.target.closest('[data-tx]');
   if (tx) openEditor(tx.dataset.tx);
 });
@@ -641,7 +655,6 @@ function shiftPeriod(dir) {
   const thisMonth = monthKey(localDate());
   if (dir > 0 && ui.month >= thisMonth) return;
   ui.month = next > thisMonth ? thisMonth : next;
-  ui.focusCat = null;
   renderStats();
 }
 

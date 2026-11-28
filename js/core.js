@@ -229,6 +229,14 @@ export function monthSpending(transactions, key) {
   return { total, byCategory };
 }
 
+// ---------- 明細篩選 ----------
+
+/** 只留下某支出分類的紀錄；categoryId 空白就全部回傳。回傳 { items, total, count } */
+export function filterByCategory(items, categoryId) {
+  const list = categoryId ? items.filter((t) => t.type === 'expense' && t.categoryId === categoryId) : items;
+  return { items: list, total: list.reduce((n, t) => n + (t.type === 'expense' ? t.twd : 0), 0), count: list.length };
+}
+
 // ---------- 明細排序 ----------
 
 export const SORT_MODES = {

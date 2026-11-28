@@ -247,6 +247,10 @@ h2 { font-size: 13px; font-weight: 400; color: var(--text-3); margin: 20px 4px 6
 }
 .sort-picker { display: flex; align-items: center; gap: 2px; }
 .sort-picker::after { content: '⌄'; color: var(--accent); font-size: 14px; line-height: 1; transform: translateY(-3px); }
+.filter-bar { display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 12px; margin-top: 6px; font-size: 14px; }
+.filter-bar .f-label { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.filter-bar .f-sum { flex: 1; color: var(--text-2); white-space: nowrap; }
+.filter-bar .f-clear { color: var(--accent); font-size: 14px; padding: 6px 8px; white-space: nowrap; }
 .tx .when { font-size: 13px; color: var(--text-3); margin-top: 1px; }
 .empty-state { text-align: center; color: var(--text-3); padding: 32px 16px; font-size: 15px; }
 
