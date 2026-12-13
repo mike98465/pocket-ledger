@@ -11,7 +11,7 @@ import {
 
 const RATE_URL = 'https://open.er-api.com/v6/latest/USD';
 const RATE_MAX_AGE = 6 * 3600 * 1000;
-const APP_VERSION = 'v15'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
+const APP_VERSION = 'v16'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
 
 const $screen = document.getElementById('screen');
 const $sheet = document.getElementById('sheet');
@@ -226,12 +226,6 @@ function renderRecord() {
       </div>
       <div class="suggest" aria-label="項目建議">${suggestionsHtml()}</div>
 
-      <div class="cats" role="group" aria-label="分類">
-        ${store.activeCategories(draft.type).map((c) => `
-          <button class="cat" data-cat="${esc(c.id)}" aria-pressed="${c.id === catId}">
-            ${catIcon(c)}${esc(c.name)}
-          </button>`).join('')}
-      </div>
 
       <div class="keypad">
         ${[['1', '2', '3', '÷'], ['4', '5', '6', '×'], ['7', '8', '9', '−'], ['.', '0', 'del', '+']].flat().map((k) => {
@@ -240,6 +234,13 @@ function renderRecord() {
           if ('+−×÷'.includes(k)) return `<button class="key op" data-key="${k}" aria-label="${{ '+': '加', '−': '減', '×': '乘', '÷': '除' }[k]}">${k}</button>`;
           return `<button class="key num" data-key="${k}">${k}</button>`;
         }).join('')}
+      </div>
+      <!-- 分類放在計算機鍵盤下面、儲存鈕上面 -->
+      <div class="cats" role="group" aria-label="分類">
+        ${store.activeCategories(draft.type).map((c) => `
+          <button class="cat" data-cat="${esc(c.id)}" aria-pressed="${c.id === catId}">
+            ${catIcon(c)}${esc(c.name)}
+          </button>`).join('')}
       </div>
       <button class="save" data-act="save" ${canSave() ? '' : 'disabled'}>${draftIssue() ?? '儲存'}</button>
     </div>`;
