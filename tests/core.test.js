@@ -173,6 +173,10 @@ test('periodSummary：含頭尾月份；monthSummary 結果不變', async () => 
   assert.equal(p.income, 411);
   assert.equal(p.items.length, 4);
   assert.equal(periodSummary(txs, '2026-11', '2026-11', cats).expense, monthSummary(txs, '2026-11', cats).expense);
+  // 收入分類合計＝收入總額，支出分類合計＝支出總額
+  assert.equal(p.incomeByCategory.reduce((n, c) => n + c.twd, 0), p.income);
+  assert.equal(p.byCategory.reduce((n, c) => n + c.twd, 0), p.expense);
+  assert.ok(p.incomeByCategory.length > 0);
 });
 
 test('periodRange／periodLabel：各區間的起訖與標題', async () => {
@@ -233,13 +237,15 @@ test('suggestTitles：分類最近 3 個；打字時找相似、依次數排序'
   assert.deepEqual(suggestTitles(list, { type: 'income', categoryId: 'food' }), []);
 });
 
-test('filterByCategory：只留該支出分類；沒指定就全部', async () => {
+test('filterByCategory：只留該分類（支出或收入）；沒指定就全部', async () => {
   const { filterByCategory } = await import('../js/core.js');
   const all = monthSummary(txs, '2026-11', cats).items;
   const food = filterByCategory(all, 'food');
   assert.deepEqual(food.items.map((t) => t.id), ['2']);
   assert.deepEqual([food.count, food.total], [1, 120]);
-  assert.equal(filterByCategory(all, 'inv').count, 0); // 收入不算在支出分類裡
+  const inv = filterByCategory(all, 'inv'); // 收入分類也能篩選
+  assert.ok(inv.items.every((t) => t.type === 'income' && t.categoryId === 'inv'));
+  assert.equal(inv.total, inv.items.reduce((n, t) => n + t.twd, 0));
   assert.equal(filterByCategory(all, null).count, all.length);
 });
 

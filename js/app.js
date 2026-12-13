@@ -11,7 +11,7 @@ import {
 
 const RATE_URL = 'https://open.er-api.com/v6/latest/USD';
 const RATE_MAX_AGE = 6 * 3600 * 1000;
-const APP_VERSION = 'v13'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
+const APP_VERSION = 'v15'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
 
 const $screen = document.getElementById('screen');
 const $sheet = document.getElementById('sheet');
@@ -458,7 +458,7 @@ ${warning.text}`, warning.level);
 
 // ---------- 統計畫面 ----------
 
-function donutSvg(byCategory, total) {
+function donutSvg(byCategory, total, colorOf, label) {
   const R = 80;
   const W = 22;
   const C = 2 * Math.PI * R;
@@ -466,16 +466,15 @@ function donutSvg(byCategory, total) {
   let offset = 0;
   const segs = byCategory.map((c) => {
     const len = (c.twd / total) * C;
-    const cat = store.categoryById(c.categoryId);
     const dash = Math.max(len - GAP, 0.5);
     const el = `<circle class="donut-seg ${ui.focusCat === c.categoryId ? 'on' : ''}" data-focus="${esc(c.categoryId)}"
-      cx="100" cy="100" r="${R}" fill="none" stroke="${seriesColor(cat)}" stroke-width="${W}"
+      cx="100" cy="100" r="${R}" fill="none" stroke="${colorOf(c.categoryId)}" stroke-width="${W}"
       stroke-dasharray="${dash} ${C - dash}" stroke-dashoffset="${-offset}"
       transform="rotate(-90 100 100)"><title>${esc(c.name)} ${formatMoney(c.twd, 'TWD')}</title></circle>`;
     offset += len;
     return el;
   });
-  return `<svg viewBox="0 0 200 200" role="img" aria-label="支出分類圓餅圖">
+  return `<svg viewBox="0 0 200 200" role="img" aria-label="${label}分類圓餅圖">
     <circle cx="100" cy="100" r="${R}" fill="none" stroke="var(--fill)" stroke-width="${W}"/>
     ${segs.join('')}</svg>`;
 }
@@ -502,9 +501,15 @@ function txRow(t, showDate) {
 
 function renderStats() {
   const s = store.get();
-  const expenseOrder = s.categories.filter((c) => c.type === 'expense');
   // 圓餅圖順序 = 分類清單順序（「其他」最後），顏色跟分類走
-  const ordered = [...expenseOrder.filter((c) => c.name !== '其他'), ...expenseOrder.filter((c) => c.name === '其他')];
+  const orderOf = (type) => {
+    const list = s.categories.filter((c) => c.type === type);
+    return [...list.filter((c) => c.name !== '其他'), ...list.filter((c) => c.name === '其他')];
+  };
+  const ordered = [...orderOf('expense'), ...orderOf('income')];
+  // 圓餅圖看支出還是收入（記住選擇）
+  const chartType = s.meta.chartType === 'income' ? 'income' : 'expense';
+  const chartWord = chartType === 'income' ? '收入' : '支出';
   const rangeMode = s.meta.rangeMode in RANGE_MODES ? s.meta.rangeMode : '1';
   // 最遠可以看到這個月；有日期在未來的紀錄就到那個月（不然那些紀錄看不到也刪不掉）
   const lastMonth = latestMonth(s.transactions, monthKey(localDate()));
@@ -514,8 +519,15 @@ function renderStats() {
   const isThisMonth = ui.month >= lastMonth;
   const single = range.months === 1 && rangeMode !== 'all';
   const periodWord = single ? '這個月' : '這段期間';
-  if (ui.focusCat && !store.categoryById(ui.focusCat)) ui.focusCat = null;
-  const focus = sum.byCategory.find((c) => c.categoryId === ui.focusCat);
+  if (ui.focusCat && store.categoryById(ui.focusCat)?.type !== chartType) ui.focusCat = null;
+  const chartList = chartType === 'income' ? sum.incomeByCategory : sum.byCategory;
+  const chartTotal = chartType === 'income' ? sum.income : sum.expense;
+  // 支出分類的顏色跟著分類；收入分類沒有固定顏色，依分類清單順序輪流取色
+  const incomeSlot = new Map(orderOf('income').map((c, i) => [c.id, (i % store.SLOT_COUNT) + 1]));
+  const colorOf = (id) => (chartType === 'income'
+    ? (incomeSlot.has(id) ? `var(--series-${incomeSlot.get(id)})` : 'var(--series-none)')
+    : seriesColor(store.categoryById(id)));
+  const focus = chartList.find((c) => c.categoryId === ui.focusCat);
   const focusCat = ui.focusCat ? store.categoryById(ui.focusCat) : null;
   // 點了支出分類：明細只列出這段期間該分類的支出
   const filtered = filterByCategory(sum.items, ui.focusCat);
@@ -554,26 +566,32 @@ function renderStats() {
 
     ${single ? budgetCard(ui.month) : ''}
 
-    <h2>支出分類（點類別可篩選明細）</h2>
+    <div class="list-head">
+      <h2>${chartWord}分類（點類別可篩選明細）</h2>
+      <div class="seg chart-seg" role="group" aria-label="看支出或收入分類">
+        <button data-chart="expense" aria-pressed="${chartType === 'expense'}">支出</button>
+        <button data-chart="income" aria-pressed="${chartType === 'income'}">收入</button>
+      </div>
+    </div>
     <div class="card chart-card">
-      ${sum.expense ? `
+      ${chartTotal ? `
         <div class="donut-wrap ${focus ? 'focused' : ''}">
-          ${donutSvg(sum.byCategory, sum.expense)}
+          ${donutSvg(chartList, chartTotal, colorOf, chartWord)}
           <div class="donut-center">
-            <div class="c-label">${focus ? esc(focus.name) : '總支出'}</div>
-            <div class="c-value num">${formatMoney(focus ? focus.twd : sum.expense, 'TWD')}</div>
-            ${focus ? `<div class="c-sub num">${Math.round((focus.twd / sum.expense) * 100)}%</div>` : ''}
+            <div class="c-label">${focus ? esc(focus.name) : `總${chartWord}`}</div>
+            <div class="c-value num">${formatMoney(focus ? focus.twd : chartTotal, 'TWD')}</div>
+            ${focus ? `<div class="c-sub num">${Math.round((focus.twd / chartTotal) * 100)}%</div>` : ''}
           </div>
         </div>
         <ul class="legend">
-          ${sum.byCategory.map((c) => `
+          ${chartList.map((c) => `
             <li data-focus="${esc(c.categoryId)}" class="${ui.focusCat === c.categoryId ? 'on' : ''}">
-              <span class="swatch" style="background:${seriesColor(store.categoryById(c.categoryId))}"></span>
+              <span class="swatch" style="background:${colorOf(c.categoryId)}"></span>
               <span class="name">${iconOf(c.categoryId)}${esc(c.name)}</span>
-              <span class="pct num">${((c.twd / sum.expense) * 100).toFixed(0)}%</span>
+              <span class="pct num">${((c.twd / chartTotal) * 100).toFixed(0)}%</span>
               <span class="amt num">${formatMoney(c.twd, 'TWD')}</span>
             </li>`).join('')}
-        </ul>` : `<div class="empty-state">${periodWord}還沒有支出</div>`}
+        </ul>` : `<div class="empty-state">${periodWord}還沒有${chartWord}</div>`}
     </div>
 
     <div class="list-head">
@@ -588,10 +606,10 @@ function renderStats() {
     ${focusCat ? `
       <div class="card filter-bar" role="status">
         <span class="f-label">${catIcon(focusCat)}<b>${esc(focusCat.name)}</b></span>
-        <span class="f-sum num">${filtered.count} 筆 · <span style="color:var(--expense)">${formatMoney(filtered.total, 'TWD')}</span></span>
+        <span class="f-sum num">${filtered.count} 筆 · <span style="color:var(--${chartType})">${formatMoney(filtered.total, 'TWD')}</span></span>
         <button class="f-clear" data-clear-filter aria-label="取消篩選，顯示全部">✕ 顯示全部</button>
       </div>` : ''}
-    ${!sorted.length ? `<div class="card empty-state">${focusCat ? `${periodWord}沒有「${esc(focusCat.name)}」的支出` : `${periodWord}還沒有紀錄。到「記帳」記第一筆吧！`}</div>`
+    ${!sorted.length ? `<div class="card empty-state">${focusCat ? `${periodWord}沒有「${esc(focusCat.name)}」的${chartWord}` : `${periodWord}還沒有紀錄。到「記帳」記第一筆吧！`}</div>`
       : isDateSort(sortMode) ? days.map((d) => `
       <div class="day-head"><span>${dayLabel(d.date)}</span><span class="num" style="color:${d.net < 0 ? 'var(--expense)' : 'var(--income)'}">${d.net >= 0 ? '+' : ''}${formatMoney(d.net, 'TWD')}</span></div>
       <div class="card list">${d.items.map((t) => txRow(t, false)).join('')}</div>`).join('')
@@ -623,11 +641,18 @@ $screen.addEventListener('click', (e) => {
     return renderStats();
   }
   if (e.target.closest('[data-clear-filter]')) { ui.focusCat = null; return renderStats(); }
+  const ch = e.target.closest('[data-chart]');
+  if (ch) {
+    store.setMeta({ chartType: ch.dataset.chart }); // 記住選擇；切換時取消分類篩選
+    ui.focusCat = null;
+    return renderStats();
+  }
   const f = e.target.closest('[data-focus]');
   if (f) {
     ui.focusCat = ui.focusCat === f.dataset.focus ? null : f.dataset.focus;
     renderStats();
-    if (ui.focusCat) toast(`明細只顯示「${store.categoryById(ui.focusCat)?.name}」的支出`);
+    const fc = store.categoryById(ui.focusCat);
+    if (fc) toast(`明細只顯示「${fc.name}」的${fc.type === 'income' ? '收入' : '支出'}`);
     return;
   }
   const tx = e.target.closest('[data-tx]');
@@ -654,6 +679,37 @@ function shiftPeriod(dir) {
   if (dir > 0 && ui.month >= lastMonth) return;
   ui.month = next > lastMonth ? lastMonth : next;
   renderStats();
+}
+
+// ---------- 分類選擇 ----------
+
+/** 跳出分類清單讓使用者挑（顯示每個分類的紀錄筆數）；回傳選到的分類，取消回傳 null */
+function pickCategory(title, list, count) {
+  return new Promise((resolve) => {
+    $sheet.innerHTML = `
+      <div class="sheet-inner">
+        <div class="sheet-head">
+          <button type="button" data-pick-act="cancel">取消</button>
+          <h3 tabindex="-1" autofocus>${esc(title)}</h3>
+          <span style="width:2em"></span>
+        </div>
+        <div class="card group">
+          ${list.map((c) => `
+            <button type="button" class="row" data-pick-cat="${esc(c.id)}">
+              ${catIcon(c)}<span class="grow">${esc(c.name)}</span><span class="detail num">${count(c.id)} 筆</span>
+            </button>`).join('')}
+        </div>
+      </div>`;
+    const done = (v) => { $sheet.onclick = null; $sheet.onclose = null; if ($sheet.open) $sheet.close(); resolve(v); };
+    $sheet.onclick = (e) => {
+      const p = e.target.closest('[data-pick-cat]');
+      if (p) return done(store.categoryById(p.dataset.pickCat) || null);
+      if (e.target.closest('[data-pick-act="cancel"]') || e.target === $sheet) done(null);
+    };
+    $sheet.onclose = () => resolve(null);
+    $sheet.onchange = null;
+    $sheet.showModal();
+  });
 }
 
 // ---------- 圖示選擇 ----------
@@ -836,11 +892,12 @@ function renderSettings() {
           <button class="icon-pick" data-icon="${esc(c.id)}" aria-label="更換「${esc(c.name)}」的圖示">${esc(c.icon || store.DEFAULT_ICON)}</button>
           <span class="grow">${esc(c.name)}</span>
           <button class="link" data-rename="${esc(c.id)}">改名</button>
+          <button class="link" data-merge="${esc(c.id)}">合併</button>
           <button class="del" data-archive="${esc(c.id)}">刪除</button>
         </div>`).join('')}
       <button class="row action" data-act="add-cat">＋ 新增分類</button>
     </div>
-    <p class="foot">刪除分類後，舊紀錄會保留原本的分類名稱。「其他」永遠排在最後。</p>
+    <p class="foot">刪除分類後，舊紀錄會保留原本的分類名稱。「合併」會把紀錄全部移到另一個分類，再移除原分類。「其他」永遠排在最後。</p>
 
     <h2>安全性</h2>
     <div class="card group">
@@ -907,6 +964,22 @@ $screen.addEventListener('click', async (e) => {
     const name = prompt('新的分類名稱', c.name);
     if (name == null) return;
     return safe(() => { store.renameCategory(c.id, name); renderSettings(); });
+  }
+  if (b.dataset.merge) {
+    const c = store.categoryById(b.dataset.merge);
+    const s = store.get();
+    const count = (id) => s.transactions.filter((t) => t.categoryId === id).length;
+    const targets = store.activeCategories(c.type).filter((x) => x.id !== c.id);
+    if (!targets.length) return toast('沒有其他分類可以合併');
+    const to = await pickCategory(`「${c.name}」要合併到哪個分類？`, targets, count);
+    if (!to) return;
+    const n = count(c.id);
+    if (!confirm(`把「${c.name}」的 ${n} 筆紀錄移到「${to.name}」，並移除「${c.name}」？`)) return;
+    return safe(() => {
+      store.mergeCategory(c.id, to.id);
+      toast(`已合併：${n} 筆紀錄移到「${to.name}」`);
+      renderSettings();
+    });
   }
   if (b.dataset.archive) {
     const c = store.categoryById(b.dataset.archive);

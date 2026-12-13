@@ -152,6 +152,33 @@ export function archiveCategory(id) {
   save();
 }
 
+/**
+ * 合併分類：把 fromId 的紀錄全部移到 toId（同類型、未刪除的分類），然後移除 fromId。
+ * 預算：目標沒有預算就接手來源的；兩邊都有就保留目標的。回傳移動的紀錄筆數。
+ */
+export function mergeCategory(fromId, toId) {
+  const from = categoryById(fromId);
+  const to = categoryById(toId);
+  if (!from || !to) throw new Error('找不到分類');
+  if (from.id === to.id) throw new Error('不能合併到自己');
+  if (from.type !== to.type) throw new Error('支出和收入分類不能互相合併');
+  if (to.archived) throw new Error('不能合併到已刪除的分類');
+  let moved = 0;
+  for (const t of state.transactions) {
+    if (t.categoryId !== from.id) continue;
+    t.categoryId = to.id;
+    t.categoryName = to.name;
+    moved++;
+  }
+  const b = state.budgets.byCategory;
+  if (b[from.id] > 0 && !(b[to.id] > 0)) b[to.id] = b[from.id];
+  delete b[from.id];
+  // 已經沒有紀錄指到它，直接從清單移除（不是封存）
+  state.categories = state.categories.filter((c) => c.id !== from.id);
+  save();
+  return moved;
+}
+
 export function setCategoryIcon(id, icon) {
   categoryById(id).icon = icon;
   save();

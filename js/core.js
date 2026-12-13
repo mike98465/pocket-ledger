@@ -58,8 +58,9 @@ export function shiftMonth(key, delta) {
 }
 
 /**
- * 區間統計（含頭尾兩個月）。回傳 { income, expense, balance, byCategory: [{categoryId, name, twd}], items }
- * byCategory 只含支出，依「分類清單順序」排列（顏色跟著分類走，不跟排名走）。
+ * 區間統計（含頭尾兩個月）。
+ * 回傳 { income, expense, balance, byCategory, incomeByCategory, items }
+ * byCategory（支出）、incomeByCategory（收入）都是 [{categoryId, name, twd}]，依「分類清單順序」排列（顏色跟著分類走，不跟排名走）。
  */
 export function periodSummary(transactions, startKey, endKey, categories = []) {
   const items = transactions
@@ -67,21 +68,23 @@ export function periodSummary(transactions, startKey, endKey, categories = []) {
     .sort((a, b) => (b.date + b.createdAt).localeCompare(a.date + a.createdAt));
   let income = 0;
   let expense = 0;
-  const map = new Map();
+  const maps = { expense: new Map(), income: new Map() };
   for (const t of items) {
     if (t.type === 'income') income += t.twd;
-    else {
-      expense += t.twd;
-      const cur = map.get(t.categoryId) || { categoryId: t.categoryId, name: t.categoryName, twd: 0 };
-      cur.twd += t.twd;
-      map.set(t.categoryId, cur);
-    }
+    else expense += t.twd;
+    const map = maps[t.type === 'income' ? 'income' : 'expense'];
+    const cur = map.get(t.categoryId) || { categoryId: t.categoryId, name: t.categoryName, twd: 0 };
+    cur.twd += t.twd;
+    map.set(t.categoryId, cur);
   }
   const order = new Map(categories.map((c, i) => [c.id, i]));
-  const byCategory = [...map.values()].sort(
+  const sorted = (map) => [...map.values()].sort(
     (a, b) => (order.get(a.categoryId) ?? 1e9) - (order.get(b.categoryId) ?? 1e9),
   );
-  return { income, expense, balance: income - expense, byCategory, items };
+  return {
+    income, expense, balance: income - expense,
+    byCategory: sorted(maps.expense), incomeByCategory: sorted(maps.income), items,
+  };
 }
 
 /** 單月統計（periodSummary 的特例） */
@@ -236,10 +239,10 @@ export function monthSpending(transactions, key) {
 
 // ---------- 明細篩選 ----------
 
-/** 只留下某支出分類的紀錄；categoryId 空白就全部回傳。回傳 { items, total, count } */
+/** 只留下某分類（支出或收入）的紀錄；categoryId 空白就全部回傳。回傳 { items, total, count }，total 是該分類的台幣合計。 */
 export function filterByCategory(items, categoryId) {
-  const list = categoryId ? items.filter((t) => t.type === 'expense' && t.categoryId === categoryId) : items;
-  return { items: list, total: list.reduce((n, t) => n + (t.type === 'expense' ? t.twd : 0), 0), count: list.length };
+  const list = categoryId ? items.filter((t) => t.categoryId === categoryId) : items;
+  return { items: list, total: list.reduce((n, t) => n + t.twd, 0), count: list.length };
 }
 
 // ---------- 明細排序 ----------

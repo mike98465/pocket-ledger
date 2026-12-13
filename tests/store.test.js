@@ -317,3 +317,33 @@ test('CSV 匯入：不安全的 id 會換成新的', () => {
   store.importRecords(fromCsv(csv).records);
   assert.ok(store.isSafeId(store.get().transactions[0].id));
 });
+
+test('合併分類：紀錄移過去、預算接手、原分類移除', () => {
+  store.addCategory('expense', '羽球');
+  store.addCategory('expense', '運動');
+  const badminton = expenseCat('羽球');
+  const sport = expenseCat('運動');
+  store.setCategoryBudget(badminton.id, 1000);
+  store.addTransaction({ type: 'expense', currency: 'TWD', amount: 200, categoryId: badminton.id, date: '2026-11-01', note: '球場' });
+  store.addTransaction({ type: 'expense', currency: 'TWD', amount: 300, categoryId: badminton.id, date: '2026-11-02', note: '球拍線' });
+  store.addTransaction({ type: 'expense', currency: 'TWD', amount: 50, categoryId: sport.id, date: '2026-11-03', note: '跑步' });
+  assert.equal(store.mergeCategory(badminton.id, sport.id), 2);
+  const s = store.get();
+  assert.equal(store.categoryById(badminton.id), undefined);
+  assert.ok(s.transactions.every((t) => t.categoryId === sport.id && t.categoryName === '運動'));
+  assert.equal(s.budgets.byCategory[sport.id], 1000);
+  assert.equal(s.budgets.byCategory[badminton.id], undefined);
+  // 存檔後重新載入也一樣
+  store.load();
+  assert.equal(store.get().transactions.filter((t) => t.categoryId === sport.id).length, 3);
+});
+
+test('合併分類：不能跨支出／收入、不能合併到自己或已刪除的分類', () => {
+  const food = expenseCat('餐飲');
+  const salary = store.activeCategories('income').find((c) => c.name === '薪資');
+  assert.throws(() => store.mergeCategory(food.id, salary.id), /不能互相合併/);
+  assert.throws(() => store.mergeCategory(food.id, food.id), /自己/);
+  const med = expenseCat('醫療');
+  store.archiveCategory(med.id);
+  assert.throws(() => store.mergeCategory(food.id, med.id), /已刪除/);
+});
