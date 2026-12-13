@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   parseAmount, formatMoney, toTwd, monthSummary, shiftMonth,
-  toCsv, fromCsv, parseCsv, needsBackupReminder,
+  toCsv, fromCsv, parseCsv, needsBackupReminder, latestMonth, periodRange,
 } from '../js/core.js';
 
 test('parseAmount：台幣只收整數', () => {
@@ -241,4 +241,21 @@ test('filterByCategory：只留該支出分類；沒指定就全部', async () =
   assert.deepEqual([food.count, food.total], [1, 120]);
   assert.equal(filterByCategory(all, 'inv').count, 0); // 收入不算在支出分類裡
   assert.equal(filterByCategory(all, null).count, all.length);
+});
+
+test('toCsv：= + - @ 開頭的文字加上 \' 防止 Excel 當公式；匯入時還原', () => {
+  const notes = ['=HYPERLINK("https://evil","點我")', '+1', '-5 折扣', '@SUM(A1)', '正常'];
+  const txs2 = notes.map((note, i) => ({ ...txs[0], id: `f${i}`, note }));
+  const csv = toCsv(txs2);
+  const cells = parseCsv(csv).slice(1).map((r) => r[7]);
+  assert.deepEqual(cells, [`'${notes[0]}`, "'+1", "'-5 折扣", "'@SUM(A1)", '正常']);
+  assert.deepEqual(fromCsv(csv).records.map((r) => r.note), notes);
+});
+
+test('latestMonth：有未來日期的紀錄時，統計頁可以看到那個月', () => {
+  const list = [{ date: '2026-11-03' }, { date: '2027-01-05' }];
+  assert.equal(latestMonth(list, '2026-12'), '2027-01');
+  assert.equal(latestMonth([{ date: '2026-11-03' }], '2026-12'), '2026-12');
+  const r = periodRange('all', latestMonth(list, '2026-12'), list);
+  assert.deepEqual([r.startKey, r.endKey, r.months], ['2026-11', '2027-01', 3]);
 });

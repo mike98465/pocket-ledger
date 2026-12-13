@@ -46,3 +46,21 @@ export function shouldRelock(hiddenAt, now, relockAfterMs) {
   if (hiddenAt == null) return false;
   return now - hiddenAt >= relockAfterMs;
 }
+
+export const RELOAD_GRACE_MS = 10000;
+
+/**
+ * 自動更新重新載入後，要不要直接放行（不問密碼）。record 是重新載入前留下的 { at, hiddenAt }。
+ * - 在背景時重新載入（hiddenAt 有值）：等於「離開 App」，照重新上鎖的設定算；還在背景就先 'defer'，回到前景再判斷。
+ * - 在前景時重新載入：10 秒內、且畫面在前景才放行。
+ * 回傳 'skip'（放行）、'lock'（上鎖）或 'defer'（等回到前景）。
+ */
+export function lockOnLoad(record, { now, visible, relockAfterMs }) {
+  if (!record || !(record.at > 0)) return 'lock';
+  if (now - record.at < 0 || now - record.at > 24 * 3600000) return 'lock';
+  if (record.hiddenAt != null) {
+    if (!visible) return 'defer';
+    return shouldRelock(record.hiddenAt, now, relockAfterMs) ? 'lock' : 'skip';
+  }
+  return visible && now - record.at < RELOAD_GRACE_MS ? 'skip' : 'lock';
+}

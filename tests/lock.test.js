@@ -40,3 +40,20 @@ test('shouldRelock：離開超過設定時間才重新上鎖', () => {
   assert.equal(shouldRelock(0, 60000, 60000), true);
   assert.equal(shouldRelock(0, 1, 0), true); // 「立即」
 });
+
+test('lockOnLoad：背景中自動更新重新載入，回來時照「重新上鎖」設定判斷', async () => {
+  const { lockOnLoad } = await import('../js/lock.js');
+  const t = 1_000_000;
+  // 設定「立即」：在背景重新載入，5 秒後回來 → 要上鎖（原本 10 秒內會直接放行）
+  assert.equal(lockOnLoad({ at: t, hiddenAt: t }, { now: t + 5000, visible: true, relockAfterMs: 0 }), 'lock');
+  // 設定 1 分鐘：30 秒後回來 → 不用上鎖；2 分鐘後 → 上鎖
+  assert.equal(lockOnLoad({ at: t, hiddenAt: t }, { now: t + 30000, visible: true, relockAfterMs: 60000 }), 'skip');
+  assert.equal(lockOnLoad({ at: t, hiddenAt: t }, { now: t + 120000, visible: true, relockAfterMs: 60000 }), 'lock');
+  // 還在背景：等回到前景再判斷
+  assert.equal(lockOnLoad({ at: t, hiddenAt: t }, { now: t + 1000, visible: false, relockAfterMs: 0 }), 'defer');
+  // 前景中重新載入：10 秒內放行，超過或在背景就上鎖
+  assert.equal(lockOnLoad({ at: t, hiddenAt: null }, { now: t + 2000, visible: true, relockAfterMs: 0 }), 'skip');
+  assert.equal(lockOnLoad({ at: t, hiddenAt: null }, { now: t + 11000, visible: true, relockAfterMs: 0 }), 'lock');
+  assert.equal(lockOnLoad({ at: t, hiddenAt: null }, { now: t + 2000, visible: false, relockAfterMs: 0 }), 'lock');
+  assert.equal(lockOnLoad(null, { now: t, visible: true, relockAfterMs: 60000 }), 'lock');
+});

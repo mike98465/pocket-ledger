@@ -2,16 +2,16 @@ import {
   CURRENCIES, parseAmount, formatMoney, formatMinor, minorToInput, toTwd,
   localDate, monthKey, shiftMonth, monthSummary, toCsv, fromCsv, needsBackupReminder, draftProblem,
   SORT_MODES, sortItems, isDateSort, budgetStatus, budgetCrossing, monthSpending, BUDGET_WARN_RATIO,
-  periodSummary, periodRange, periodLabel, RANGE_MODES, evalExpression, hasOperator, suggestTitles, filterByCategory,
+  periodSummary, periodRange, periodLabel, RANGE_MODES, evalExpression, hasOperator, suggestTitles, filterByCategory, latestMonth,
 } from './core.js';
 import * as store from './store.js';
 import {
-  PIN_LENGTH, MAX_FREE_ATTEMPTS, RELOCK_OPTIONS, hashPin, verifyPin, lockoutMs, shouldRelock,
+  PIN_LENGTH, MAX_FREE_ATTEMPTS, RELOCK_OPTIONS, hashPin, verifyPin, lockoutMs, shouldRelock, lockOnLoad,
 } from './lock.js';
 
 const RATE_URL = 'https://open.er-api.com/v6/latest/USD';
 const RATE_MAX_AGE = 6 * 3600 * 1000;
-const APP_VERSION = 'v12'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
+const APP_VERSION = 'v13'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
 
 const $screen = document.getElementById('screen');
 const $sheet = document.getElementById('sheet');
@@ -23,7 +23,7 @@ const $file = document.getElementById('file-input');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const seriesColor = (cat) => (cat?.color ? `var(--series-${cat.color})` : 'var(--series-none)');
 // 分類圖示（取代彩色圓點）；圓餅圖仍用顏色區分扇形
-const catIcon = (cat) => `<span class="cat-ic" aria-hidden="true">${cat?.icon || store.DEFAULT_ICON}</span>`;
+const catIcon = (cat) => `<span class="cat-ic" aria-hidden="true">${esc(cat?.icon || store.DEFAULT_ICON)}</span>`;
 const iconOf = (categoryId) => catIcon(store.categoryById(categoryId));
 const WEEK = ['日', '一', '二', '三', '四', '五', '六'];
 const ICON = {
@@ -222,13 +222,13 @@ function renderRecord() {
 
       <div class="meta-row">
         <label class="title-input"><input type="text" id="d-note" placeholder="${draft.type === 'expense' ? '買了什麼？例如：午餐便當' : '什麼收入？例如：VOO 股息'}" value="${esc(draft.note)}" maxlength="40" enterkeyhint="done" aria-label="項目（必填）" required aria-required="true"></label>
-        <label class="date-input"><input type="date" id="d-date" value="${draft.date}" max="9999-12-31" aria-label="日期"></label>
+        <label class="date-input"><input type="date" id="d-date" value="${esc(draft.date)}" max="9999-12-31" aria-label="日期"></label>
       </div>
       <div class="suggest" aria-label="項目建議">${suggestionsHtml()}</div>
 
       <div class="cats" role="group" aria-label="分類">
         ${store.activeCategories(draft.type).map((c) => `
-          <button class="cat" data-cat="${c.id}" aria-pressed="${c.id === catId}">
+          <button class="cat" data-cat="${esc(c.id)}" aria-pressed="${c.id === catId}">
             ${catIcon(c)}${esc(c.name)}
           </button>`).join('')}
       </div>
@@ -468,7 +468,7 @@ function donutSvg(byCategory, total) {
     const len = (c.twd / total) * C;
     const cat = store.categoryById(c.categoryId);
     const dash = Math.max(len - GAP, 0.5);
-    const el = `<circle class="donut-seg ${ui.focusCat === c.categoryId ? 'on' : ''}" data-focus="${c.categoryId}"
+    const el = `<circle class="donut-seg ${ui.focusCat === c.categoryId ? 'on' : ''}" data-focus="${esc(c.categoryId)}"
       cx="100" cy="100" r="${R}" fill="none" stroke="${seriesColor(cat)}" stroke-width="${W}"
       stroke-dasharray="${dash} ${C - dash}" stroke-dashoffset="${-offset}"
       transform="rotate(-90 100 100)"><title>${esc(c.name)} ${formatMoney(c.twd, 'TWD')}</title></circle>`;
@@ -484,7 +484,7 @@ function donutSvg(byCategory, total) {
 function txRow(t, showDate) {
   const [, m, d] = t.date.split('-').map(Number);
   return `
-    <button class="tx" data-tx="${t.id}">
+    <button class="tx" data-tx="${esc(t.id)}">
       <span class="tx-icon" aria-hidden="true">${store.categoryById(t.categoryId)?.icon || store.DEFAULT_ICON}</span>
       <span class="body">
         <div class="title-line">
@@ -495,7 +495,7 @@ function txRow(t, showDate) {
       </span>
       <span class="money num">
         <div class="main ${t.type}">${t.type === 'income' ? '+' : '-'}${formatMoney(t.amount, t.currency)}</div>
-        ${t.currency === 'USD' ? `<div class="sub">≈ ${formatMoney(t.twd, 'TWD')} · @${t.rate}</div>` : ''}
+        ${t.currency === 'USD' ? `<div class="sub">≈ ${formatMoney(t.twd, 'TWD')} · @${esc(t.rate)}</div>` : ''}
       </span>
     </button>`;
 }
@@ -506,11 +506,12 @@ function renderStats() {
   // 圓餅圖順序 = 分類清單順序（「其他」最後），顏色跟分類走
   const ordered = [...expenseOrder.filter((c) => c.name !== '其他'), ...expenseOrder.filter((c) => c.name === '其他')];
   const rangeMode = s.meta.rangeMode in RANGE_MODES ? s.meta.rangeMode : '1';
-  const thisMonth = monthKey(localDate());
-  if (rangeMode === 'all') ui.month = thisMonth;
+  // 最遠可以看到這個月；有日期在未來的紀錄就到那個月（不然那些紀錄看不到也刪不掉）
+  const lastMonth = latestMonth(s.transactions, monthKey(localDate()));
+  if (rangeMode === 'all' || ui.month > lastMonth) ui.month = lastMonth;
   const range = periodRange(rangeMode, ui.month, s.transactions);
   const sum = periodSummary(s.transactions, range.startKey, range.endKey, ordered);
-  const isThisMonth = ui.month >= thisMonth;
+  const isThisMonth = ui.month >= lastMonth;
   const single = range.months === 1 && rangeMode !== 'all';
   const periodWord = single ? '這個月' : '這段期間';
   if (ui.focusCat && !store.categoryById(ui.focusCat)) ui.focusCat = null;
@@ -566,7 +567,7 @@ function renderStats() {
         </div>
         <ul class="legend">
           ${sum.byCategory.map((c) => `
-            <li data-focus="${c.categoryId}" class="${ui.focusCat === c.categoryId ? 'on' : ''}">
+            <li data-focus="${esc(c.categoryId)}" class="${ui.focusCat === c.categoryId ? 'on' : ''}">
               <span class="swatch" style="background:${seriesColor(store.categoryById(c.categoryId))}"></span>
               <span class="name">${iconOf(c.categoryId)}${esc(c.name)}</span>
               <span class="pct num">${((c.twd / sum.expense) * 100).toFixed(0)}%</span>
@@ -644,14 +645,14 @@ $screen.addEventListener('touchend', (e) => {
   shiftPeriod(dx < 0 ? 1 : -1);
 });
 
-/** 往前／往後移動一整段區間（「全部」不能移動；不能超過這個月） */
+/** 往前／往後移動一整段區間（「全部」不能移動；不能超過這個月，或最晚一筆紀錄的月份） */
 function shiftPeriod(dir) {
   const mode = store.get().meta.rangeMode in RANGE_MODES ? store.get().meta.rangeMode : '1';
   if (mode === 'all') return;
   const next = shiftMonth(ui.month, dir * Number(mode));
-  const thisMonth = monthKey(localDate());
-  if (dir > 0 && ui.month >= thisMonth) return;
-  ui.month = next > thisMonth ? thisMonth : next;
+  const lastMonth = latestMonth(store.get().transactions, monthKey(localDate()));
+  if (dir > 0 && ui.month >= lastMonth) return;
+  ui.month = next > lastMonth ? lastMonth : next;
   renderStats();
 }
 
@@ -715,11 +716,11 @@ function openEditor(id) {
             <input id="e-amt" class="num" inputmode="decimal" value="${minorToInput(e.amount, e.currency)}">
           </label>
           ${e.currency === 'USD' ? `<label class="field"><span>匯率</span>
-            <input id="e-rate" class="num" inputmode="decimal" value="${e.rate ?? ''}" placeholder="1 USD = ? TWD"></label>` : ''}
+            <input id="e-rate" class="num" inputmode="decimal" value="${esc(e.rate ?? '')}" placeholder="1 USD = ? TWD"></label>` : ''}
           <label class="field"><span>分類</span>
-            <select id="e-cat">${options.map((c) => `<option value="${c.id}" ${c.id === e.categoryId ? 'selected' : ''}>${c.icon || ''} ${esc(c.name)}${c.archived ? '（已刪除）' : ''}</option>`).join('')}</select>
+            <select id="e-cat">${options.map((c) => `<option value="${esc(c.id)}" ${c.id === e.categoryId ? 'selected' : ''}>${esc(c.icon || '')} ${esc(c.name)}${c.archived ? '（已刪除）' : ''}</option>`).join('')}</select>
           </label>
-          <label class="field"><span>日期</span><input id="e-date" type="date" value="${e.date}"></label>
+          <label class="field"><span>日期</span><input id="e-date" type="date" value="${esc(e.date)}"></label>
           <label class="field"><span>項目</span><input id="e-note" value="${esc(e.note)}" maxlength="40" placeholder="必填" required></label>
         </div>
         <button type="button" class="danger-btn" data-act="delete">刪除這筆</button>
@@ -815,7 +816,7 @@ function renderSettings() {
         <span class="link">設定</span>
       </button>
       ${store.activeCategories('expense').map((c) => `
-        <button class="row" data-budget="${c.id}">
+        <button class="row" data-budget="${esc(c.id)}">
           ${catIcon(c)}
           <span class="grow">${esc(c.name)}</span>
           <span class="detail num">${s.budgets.byCategory[c.id] ? formatMoney(s.budgets.byCategory[c.id], 'TWD') : '未設定'}</span>
@@ -832,10 +833,10 @@ function renderSettings() {
     <div class="card group">
       ${cats.map((c) => `
         <div class="row">
-          <button class="icon-pick" data-icon="${c.id}" aria-label="更換「${esc(c.name)}」的圖示">${c.icon || store.DEFAULT_ICON}</button>
+          <button class="icon-pick" data-icon="${esc(c.id)}" aria-label="更換「${esc(c.name)}」的圖示">${esc(c.icon || store.DEFAULT_ICON)}</button>
           <span class="grow">${esc(c.name)}</span>
-          <button class="link" data-rename="${c.id}">改名</button>
-          <button class="del" data-archive="${c.id}">刪除</button>
+          <button class="link" data-rename="${esc(c.id)}">改名</button>
+          <button class="del" data-archive="${esc(c.id)}">刪除</button>
         </div>`).join('')}
       <button class="row action" data-act="add-cat">＋ 新增分類</button>
     </div>
@@ -1043,8 +1044,8 @@ function restoreFromJson(text) {
     + `・分類 ${data.categories.length} 個、預算 ${budgetCount} 項、排序偏好：改成備份的設定`;
   if (!confirm(msg)) return;
   safe(() => {
-    const { added, skipped } = store.restoreBackup(data);
-    toast(`還原完成：新增 ${added} 筆${skipped ? `，略過重複 ${skipped} 筆` : ''}，設定已套用`);
+    const { added, skipped, invalid } = store.restoreBackup(data);
+    toast(`還原完成：新增 ${added} 筆${skipped ? `，略過重複 ${skipped} 筆` : ''}${invalid ? `，格式錯誤略過 ${invalid} 筆` : ''}，設定已套用`);
     render();
   });
 }
@@ -1068,16 +1069,23 @@ const UNLOCK_KEY = 'pocket-ledger.unlockedAt';
 
 const isStandalone = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 
-/** 自動更新重新載入時，不要再問一次密碼（10 秒內、且畫面在前景才算） */
+/**
+ * 自動更新重新載入時，不要再問一次密碼。在背景時重新載入，要一併記下「什麼時候離開的」，
+ * 回來時照重新上鎖的設定判斷（見 lockOnLoad），不能因為剛重新載入就放行。
+ */
 function markUnlocked() {
-  try { sessionStorage.setItem(UNLOCK_KEY, String(Date.now())); } catch { /* 私密模式 */ }
+  const hidden = document.visibilityState === 'hidden' ? (hiddenAt ?? Date.now()) : null;
+  try { sessionStorage.setItem(UNLOCK_KEY, JSON.stringify({ at: Date.now(), hiddenAt: hidden })); } catch { /* 私密模式 */ }
 }
-function recentlyUnlocked() {
+/** 讀出並清掉重新載入前留下的解鎖紀錄（只能用一次） */
+function takeUnlockRecord() {
   try {
-    const t = Number(sessionStorage.getItem(UNLOCK_KEY));
-    return document.visibilityState === 'visible' && Date.now() - t < 10000;
+    const raw = sessionStorage.getItem(UNLOCK_KEY);
+    sessionStorage.removeItem(UNLOCK_KEY);
+    const r = JSON.parse(raw);
+    return r && typeof r === 'object' ? r : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -1213,6 +1221,8 @@ document.addEventListener('visibilitychange', () => {
   if (!store.security()?.pin) return;
   if (document.visibilityState === 'hidden') {
     hiddenAt = Date.now();
+    // 離開 App 就作廢之前的解鎖紀錄；若接著要自動更新，reloadIfIdle 會再寫一份含離開時間的
+    try { sessionStorage.removeItem(UNLOCK_KEY); } catch { /* 忽略 */ }
     if (!locked) document.body.classList.add('privacy');
   } else {
     if (shouldRelock(hiddenAt, Date.now(), store.security().relockAfterMs)) lockApp();
@@ -1230,8 +1240,21 @@ try {
   throw e;
 }
 navigator.storage?.persist?.();
-if (store.security().pin && !recentlyUnlocked()) lockApp().then(render);
-else render();
+{
+  const record = store.security().pin ? takeUnlockRecord() : null;
+  const decision = store.security().pin
+    ? lockOnLoad(record, { now: Date.now(), visible: document.visibilityState === 'visible', relockAfterMs: store.security().relockAfterMs })
+    : 'skip';
+  if (decision === 'lock') lockApp().then(render);
+  else {
+    if (decision === 'defer') {
+      // 還在背景：沿用離開的時間，回到前景時由 visibilitychange 依設定決定要不要上鎖
+      hiddenAt = record.hiddenAt;
+      document.body.classList.add('privacy');
+    }
+    render();
+  }
+}
 ensureRate().then((r) => { if (r && !draft.rateEdited) draft.rate = r.value; });
 
 // 回到前景時，日期若跨日就更新成今天

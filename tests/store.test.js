@@ -7,6 +7,8 @@ globalThis.localStorage = {
   getItem: (k) => (mem.has(k) ? mem.get(k) : null),
   setItem: (k, v) => mem.set(k, String(v)),
   removeItem: (k) => mem.delete(k),
+  get length() { return mem.size; },
+  key: (i) => [...mem.keys()][i] ?? null,
 };
 
 const store = await import('../js/store.js');
@@ -244,4 +246,74 @@ test('完整備份：圖示與統計區間會一起備份還原；舊備份沒�
   store.load();
   store.restoreBackup(oldBackup);
   assert.ok(store.get().categories.every((c) => c.icon));
+});
+
+test('eraseAll：資料損毀時另存的副本也一起清掉', () => {
+  mem.set('pocket-ledger.v1.corrupt-123', '{舊帳');
+  mem.set('other-app', 'keep');
+  store.eraseAll();
+  assert.deepEqual([...mem.keys()], ['other-app']);
+});
+
+test('完整備份：惡意圖示、id 不會被還原進來', () => {
+  const backup = JSON.parse(JSON.stringify(store.exportBackup()));
+  const evil = '<img src=x onerror=alert(1)>';
+  backup.categories[0].icon = evil;
+  backup.categories.push({ id: '"><img src=x>', type: 'expense', name: '壞分類', color: '<b>', icon: evil, archived: false });
+  backup.transactions.push({ id: '"><img src=x>', type: 'expense', categoryId: '"><img src=x>', categoryName: '壞分類',
+    currency: 'TWD', amount: 100, rate: null, twd: 100, date: '2026-11-01', note: 'x', createdAt: '2026-11-01T00:00:00.000Z' });
+  mem.clear();
+  store.load();
+  store.restoreBackup(backup);
+  const s = store.get();
+  for (const c of s.categories) {
+    assert.ok(store.ICON_CHOICES.includes(c.icon), c.icon);
+    assert.ok(store.isSafeId(c.id), c.id);
+    assert.ok(c.color === null || Number.isInteger(c.color));
+  }
+  for (const t of s.transactions) assert.ok(store.isSafeId(t.id), t.id);
+  assert.equal(s.transactions[0].categoryId, expenseCat('壞分類').id);
+});
+
+test('完整備份：格式錯誤的紀錄略過，台幣金額重算', () => {
+  const food = expenseCat('餐飲');
+  const base = { type: 'expense', categoryId: food.id, categoryName: '餐飲', currency: 'TWD', amount: 100, rate: null, twd: 100, date: '2026-11-01', note: '', createdAt: '2026-11-01T00:00:00.000Z' };
+  const backup = JSON.parse(JSON.stringify(store.exportBackup()));
+  backup.transactions = [
+    { ...base, id: 'ok1', twd: 999999 },
+    { ...base, id: 'bad1', date: null },
+    { ...base, id: 'bad2', currency: 'EUR' },
+    { ...base, id: 'bad3', amount: -5 },
+    { ...base, id: 'bad4', amount: '100' },
+    { ...base, id: 'bad5', type: 'transfer' },
+    { ...base, id: 'bad6', currency: 'USD', rate: null },
+    { ...base, id: 'ok2', currency: 'USD', amount: 1000, rate: 32.5, twd: 0 },
+  ];
+  mem.clear();
+  store.load();
+  const r = store.restoreBackup(backup);
+  assert.deepEqual([r.added, r.invalid], [2, 6]);
+  const tx = Object.fromEntries(store.get().transactions.map((t) => [t.id, t]));
+  assert.equal(tx.ok1.twd, 100);
+  assert.equal(tx.ok2.twd, 325);
+});
+
+test('完整備份：兩個同名分類不會被併成同一個 id', () => {
+  // 舊手機：「交通」刪除後，另一個分類改名成「交通」
+  store.archiveCategory(expenseCat('交通').id);
+  store.renameCategory(expenseCat('娛樂').id, '交通');
+  const backup = JSON.parse(JSON.stringify(store.exportBackup()));
+  mem.clear();
+  store.load();
+  store.restoreBackup(backup);
+  const ids = store.get().categories.map((c) => c.id);
+  assert.equal(new Set(ids).size, ids.length);
+  const traffic = store.get().categories.filter((c) => c.type === 'expense' && c.name === '交通');
+  assert.deepEqual(traffic.map((c) => c.archived), [true, false]);
+});
+
+test('CSV 匯入：不安全的 id 會換成新的', () => {
+  const csv = '日期,類型,分類,幣別,金額,匯率,台幣金額,項目,id,建立時間\r\n2026-11-01,支出,餐飲,TWD,100,,100,午餐,"""><img src=x>",\r\n';
+  store.importRecords(fromCsv(csv).records);
+  assert.ok(store.isSafeId(store.get().transactions[0].id));
 });

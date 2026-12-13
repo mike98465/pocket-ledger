@@ -109,6 +109,11 @@ export function periodRange(mode, endKey, transactions = []) {
   return { startKey: shiftMonth(endKey, -(n - 1)), endKey, months: n };
 }
 
+/** 統計頁最遠可以看到哪個月：這個月，或有更晚的紀錄（日期選在未來）就到那個月 */
+export function latestMonth(transactions, thisMonth) {
+  return transactions.reduce((max, t) => (monthKey(t.date) > max ? monthKey(t.date) : max), thisMonth);
+}
+
 /** 區間標題：2026年11月、2026年9月–11月、2025年12月–2026年11月 */
 export function periodLabel(startKey, endKey) {
   const [y1, m1] = startKey.split('-').map(Number);
@@ -271,8 +276,12 @@ export const CSV_HEADER = ['日期', '類型', '分類', '幣別', '金額', '�
 const TYPE_LABEL = { expense: '支出', income: '收入' };
 const TYPE_FROM_LABEL = { 支出: 'expense', 收入: 'income', expense: 'expense', income: 'income' };
 
+// 以這些字元開頭的儲存格，Excel 會當成公式執行 → 前面加 ' 讓它變成純文字（匯入時再拿掉）
+const FORMULA_START = /^[=+\-@\t\r]/;
+
 function csvCell(v) {
-  const s = String(v ?? '');
+  let s = String(v ?? '');
+  if (FORMULA_START.test(s)) s = `'${s}`;
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
@@ -333,7 +342,11 @@ export function fromCsv(text) {
   for (const need of ['日期', '類型', '分類', '幣別', '金額']) {
     if (idx[need] < 0) return { records: [], errors: [`缺少欄位「${need}」，請用本 App 匯出的檔案`] };
   }
-  const get = (r, k) => (idx[k] >= 0 ? (r[idx[k]] ?? '').trim() : '');
+  const get = (r, k) => {
+    const v = idx[k] >= 0 ? (r[idx[k]] ?? '') : '';
+    // 匯出時為了防止 Excel 公式加上的 '，讀回來時拿掉
+    return (v.startsWith("'") && FORMULA_START.test(v.slice(1)) ? v.slice(1) : v).trim();
+  };
   const records = [];
   rows.slice(1).forEach((r, i) => {
     const line = i + 2;

@@ -1,5 +1,5 @@
 // 本機儲存（localStorage）。資料只存在這支手機的這個 App 裡。
-import { toTwd } from './core.js';
+import { toTwd, CURRENCIES } from './core.js';
 
 const KEY = 'pocket-ledger.v1';
 export const SLOT_COUNT = 8; // 圓餅圖分類色盤（見 css 的 --series-1..8）
@@ -25,6 +25,14 @@ export const ICON_CHOICES = [
   '🏦', '📦', '🏷️', '💼', '💰', '📈', '🧧', '💵',
 ];
 const iconFor = (type, name) => DEFAULT_ICONS[type]?.[name] || DEFAULT_ICON;
+/** 只接受圖示清單裡的圖示：備份／舊資料裡的其他字串（可能是 HTML）一律換回預設圖示 */
+const safeIcon = (icon, type, name) => (ICON_CHOICES.includes(icon) ? icon : iconFor(type, name));
+
+// id 只收英數字、底線、連字號（uid() 產生的都符合）；從檔案讀進來的 id 不符合就換新的
+const SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+export const isSafeId = (id) => typeof id === 'string' && SAFE_ID.test(id);
+const TYPES = ['expense', 'income'];
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export function uid() {
   if (globalThis.crypto?.randomUUID) return crypto.randomUUID();
@@ -75,7 +83,8 @@ function migrate() {
   if (!state.budgets) state.budgets = { total: null, byCategory: {} };
   if (!state.budgets.byCategory) state.budgets.byCategory = {};
   if (!state.security) state.security = defaultSecurity();
-  for (const c of state.categories) if (!c.icon) c.icon = iconFor(c.type, c.name); // v10 之前沒有圖示
+  // v10 之前沒有圖示；不在清單裡的圖示（例如舊版還原進來的 HTML）也換回預設
+  for (const c of state.categories) c.icon = safeIcon(c.icon, c.type, c.name);
 }
 
 // 開啟密碼設定：只屬於這支手機，不放進完整備份
@@ -197,13 +206,8 @@ export function importRecords(records) {
   let skipped = 0;
   for (const r of records) {
     if (r.id ? ids.has(r.id) : prints.has(fingerprint(r))) { skipped++; continue; }
-    let c = state.categories.find((x) => x.type === r.type && x.name === r.categoryName && !x.archived)
-      || state.categories.find((x) => x.type === r.type && x.name === r.categoryName);
-    if (!c) {
-      c = { id: uid(), type: r.type, name: r.categoryName, color: nextColor(r.type), icon: iconFor(r.type, r.categoryName), archived: false };
-      state.categories.push(c);
-    }
-    const rec = { ...r, id: r.id || uid(), categoryId: c.id, categoryName: c.name };
+    const c = categoryFor(r.type, r.categoryName);
+    const rec = { ...r, id: isSafeId(r.id) ? r.id : uid(), categoryId: c.id, categoryName: c.name };
     state.transactions.push(rec);
     ids.add(rec.id);
     prints.add(fingerprint(rec));
@@ -275,16 +279,63 @@ export function validateBackup(data) {
  * - 預算、排序偏好：以備份為準（分類 id 會換成對應後的 id）。
  * - 紀錄：合併，依 id（沒有 id 就比內容）略過重複。
  */
+/** 備份裡的一個分類 → 乾淨的分類物件；格式不對回傳 null（略過） */
+function cleanCategory(bc) {
+  if (!bc || !TYPES.includes(bc.type) || typeof bc.name !== 'string' || !bc.name.trim()) return null;
+  const name = bc.name.trim();
+  const color = Number.isInteger(bc.color) && bc.color >= 1 && bc.color <= SLOT_COUNT ? bc.color : null;
+  return { id: bc.id, type: bc.type, name, color, icon: safeIcon(bc.icon, bc.type, name), archived: bc.archived === true };
+}
+
+/** 備份裡的一筆紀錄 → 乾淨的紀錄（台幣金額重算）；格式不對回傳 null（略過） */
+function cleanTransaction(t) {
+  if (!t || !TYPES.includes(t.type) || !Object.hasOwn(CURRENCIES, t.currency)) return null;
+  if (typeof t.date !== 'string' || !DATE_RE.test(t.date) || Number.isNaN(Date.parse(t.date))) return null;
+  if (!Number.isSafeInteger(t.amount) || t.amount <= 0) return null;
+  const rate = t.currency === 'USD' ? Number(t.rate) : null;
+  if (t.currency === 'USD' && !(rate > 0 && Number.isFinite(rate))) return null;
+  return {
+    id: isSafeId(t.id) ? t.id : null,
+    type: t.type,
+    categoryId: t.categoryId,
+    categoryName: typeof t.categoryName === 'string' && t.categoryName.trim() ? t.categoryName.trim() : '其他',
+    currency: t.currency,
+    amount: t.amount,
+    rate,
+    twd: toTwd(t.amount, t.currency, rate),
+    date: t.date,
+    note: typeof t.note === 'string' ? t.note.trim() : '',
+    createdAt: typeof t.createdAt === 'string' && !Number.isNaN(Date.parse(t.createdAt)) ? t.createdAt : `${t.date}T00:00:00.000Z`,
+  };
+}
+
+/** 依「類型＋名稱」找分類（優先找沒刪除的）；沒有就新建。 */
+function categoryFor(type, name) {
+  let c = state.categories.find((x) => x.type === type && x.name === name && !x.archived)
+    || state.categories.find((x) => x.type === type && x.name === name);
+  if (!c) {
+    c = { id: uid(), type, name, color: nextColor(type), icon: iconFor(type, name), archived: false };
+    state.categories.push(c);
+  }
+  return c;
+}
+
 export function restoreBackup(raw) {
   const data = validateBackup(raw);
   const idMap = new Map(); // 備份的分類 id → 這支手機的分類 id
   const restored = [];
-  for (const bc of data.categories) {
-    const local = state.categories.find((c) => c.id === bc.id)
-      || state.categories.find((c) => c.type === bc.type && c.name === bc.name && !restored.includes(c));
-    const merged = { ...(local || {}), ...bc, id: local ? local.id : bc.id };
-    idMap.set(bc.id, merged.id);
-    restored.push(merged);
+  const taken = new Set(); // 已經配對過的分類 id：同一個分類不能被兩個備份分類共用
+  let invalid = 0;
+  for (const item of data.categories) {
+    const bc = cleanCategory(item);
+    if (!bc) { invalid++; continue; }
+    const local = state.categories.find((c) => c.id === bc.id && !taken.has(c.id))
+      || state.categories.find((c) => !taken.has(c.id) && c.type === bc.type && c.name === bc.name);
+    let id = local ? local.id : bc.id;
+    if (!isSafeId(id) || taken.has(id)) id = uid(); // 備份裡 id 格式不對或重複
+    taken.add(id);
+    if (isSafeId(bc.id) && !idMap.has(bc.id)) idMap.set(bc.id, id);
+    restored.push({ ...bc, id });
   }
   const restoredIds = new Set(restored.map((c) => c.id));
   // 這支手機才有的分類：有紀錄的保留，沒用過的（例如新手機的預設分類）移除，避免重複雜亂
@@ -298,21 +349,28 @@ export function restoreBackup(raw) {
     if (clash) { c.color = null; c.color = nextColor('expense'); }
   }
 
+  const validAmount = (n) => Number.isSafeInteger(n) && n > 0;
   const byCategory = {};
   for (const [id, amount] of Object.entries(data.budgets?.byCategory || {})) {
-    if (amount > 0) byCategory[idMap.get(id) || id] = amount;
+    const to = idMap.get(id);
+    if (to && validAmount(amount)) byCategory[to] = amount;
   }
-  state.budgets = { total: data.budgets?.total > 0 ? data.budgets.total : null, byCategory };
-  if (data.settings?.sortMode) state.meta.sortMode = data.settings.sortMode;
-  if (data.settings?.rangeMode) state.meta.rangeMode = data.settings.rangeMode;
-  migrate(); // 舊備份的分類沒有圖示
+  state.budgets = { total: validAmount(data.budgets?.total) ? data.budgets.total : null, byCategory };
+  if (typeof data.settings?.sortMode === 'string') state.meta.sortMode = data.settings.sortMode;
+  if (typeof data.settings?.rangeMode === 'string') state.meta.rangeMode = data.settings.rangeMode;
+  migrate();
 
   const ids = new Set(state.transactions.map((t) => t.id));
   const prints = new Set(state.transactions.map(fingerprint));
   let added = 0;
   let skipped = 0;
-  for (const t of data.transactions) {
-    const rec = { ...t, categoryId: idMap.get(t.categoryId) || t.categoryId };
+  for (const item of data.transactions) {
+    const rec = cleanTransaction(item);
+    if (!rec) { invalid++; continue; }
+    // 分類對不到（或類型不同）就依「類型＋名稱」找，沒有就新建
+    let c = categoryById(idMap.get(rec.categoryId));
+    if (!c || c.type !== rec.type) c = categoryFor(rec.type, rec.categoryName);
+    rec.categoryId = c.id;
     if (rec.id ? ids.has(rec.id) : prints.has(fingerprint(rec))) { skipped++; continue; }
     if (!rec.id) rec.id = uid();
     state.transactions.push(rec);
@@ -321,7 +379,7 @@ export function restoreBackup(raw) {
     added++;
   }
   save();
-  return { added, skipped, categories: restored.length };
+  return { added, skipped, invalid, categories: restored.length };
 }
 
 // ---------- 開啟密碼 ----------
@@ -358,7 +416,13 @@ export function resetPinFailures() {
 
 /** 忘記密碼：清除這支手機上的所有記帳資料（之後可用完整備份還原）。 */
 export function eraseAll() {
-  localStorage.removeItem(KEY);
+  // 連同資料損毀時另存的 `${KEY}.corrupt-…` 一起清掉，不留下任何舊帳
+  const keys = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (k === KEY || k?.startsWith(`${KEY}.`)) keys.push(k);
+  }
+  for (const k of keys) localStorage.removeItem(k);
   state = null;
 }
 
