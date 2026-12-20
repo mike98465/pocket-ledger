@@ -179,6 +179,9 @@ h2 { font-size: 13px; font-weight: 400; color: var(--text-3); margin: 20px 4px 6
 /* 時間區間 */
 .range-seg { margin: -4px 0 12px; }
 .range-seg button { padding: 6px 2px; font-size: 13px; }
+.custom-range { display: flex; gap: 8px; align-items: center; padding: 8px 10px; margin: -4px 0 12px; }
+.custom-range label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; font-size: 14px; color: var(--text-2); }
+.custom-range input { flex: 1; min-width: 0; min-height: 36px; font-size: 15px; color: var(--text); background: transparent; border: 0; }
 .month-nav h1.long { font-size: 20px; }
 .key { height: 56px; border-radius: 10px; background: var(--card); font-size: 24px; font-weight: 500; }
 .key:active { background: var(--fill-strong); }

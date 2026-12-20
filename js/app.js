@@ -3,6 +3,7 @@ import {
   localDate, monthKey, shiftMonth, monthSummary, toCsv, fromCsv, needsBackupReminder, draftProblem,
   SORT_MODES, sortItems, isDateSort, budgetStatus, budgetCrossing, monthSpending, BUDGET_WARN_RATIO,
   periodSummary, periodRange, periodLabel, RANGE_MODES, evalExpression, hasOperator, suggestTitles, filterByCategory, latestMonth, visibleCategories,
+  dateRangeSummary, normalizeDateRange, dateRangeLabel,
 } from './core.js';
 import * as store from './store.js';
 import {
@@ -11,7 +12,7 @@ import {
 
 const RATE_URL = 'https://open.er-api.com/v6/latest/USD';
 const RATE_MAX_AGE = 6 * 3600 * 1000;
-const APP_VERSION = 'v21'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
+const APP_VERSION = 'v22'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
 
 const $screen = document.getElementById('screen');
 const $sheet = document.getElementById('sheet');
@@ -557,10 +558,16 @@ function renderStats() {
   // 最遠可以看到這個月；有日期在未來的紀錄就到那個月（不然那些紀錄看不到也刪不掉）
   const lastMonth = latestMonth(s.transactions, monthKey(localDate()));
   if (rangeMode === 'all' || ui.month > lastMonth) ui.month = lastMonth;
-  const range = periodRange(rangeMode, ui.month, s.transactions);
-  const sum = periodSummary(s.transactions, range.startKey, range.endKey, ordered);
+  // 自訂：用日曆選的起訖日期（含頭尾）；其他：以月為單位
+  const custom = rangeMode === 'custom';
+  const cr = custom ? normalizeDateRange(s.meta.customStart, s.meta.customEnd, localDate()) : null;
+  const range = custom ? null : periodRange(rangeMode, ui.month, s.transactions);
+  const sum = custom
+    ? dateRangeSummary(s.transactions, cr.start, cr.end, ordered)
+    : periodSummary(s.transactions, range.startKey, range.endKey, ordered);
   const isThisMonth = ui.month >= lastMonth;
-  const single = range.months === 1 && rangeMode !== 'all';
+  const single = !custom && range.months === 1 && rangeMode !== 'all';
+  const title = custom ? dateRangeLabel(cr.start, cr.end, new Date().getFullYear()) : periodLabel(range.startKey, range.endKey);
   const periodWord = single ? '這個月' : '這段期間';
   if (ui.focusCat && store.categoryById(ui.focusCat)?.type !== chartType) ui.focusCat = null;
   const chartList = chartType === 'income' ? sum.incomeByCategory : sum.byCategory;
@@ -590,8 +597,8 @@ function renderStats() {
 
   $screen.innerHTML = `
     <div class="month-nav">
-      <h1 class="${single ? '' : 'long'}">${periodLabel(range.startKey, range.endKey)}</h1>
-      ${rangeMode === 'all' ? '' : `
+      <h1 class="${single ? '' : 'long'}">${title}</h1>
+      ${rangeMode === 'all' || custom ? '' : `
       <div class="arrows">
         <button class="icon-btn" data-month="-1" aria-label="上一段期間">${ICON.back}</button>
         <button class="icon-btn" data-month="1" aria-label="下一段期間" ${isThisMonth ? 'disabled' : ''}>${ICON.fwd}</button>
@@ -600,6 +607,11 @@ function renderStats() {
     <div class="seg range-seg" role="group" aria-label="時間區間">
       ${Object.entries(RANGE_MODES).map(([k, label]) => `<button data-range="${k}" aria-pressed="${k === rangeMode}">${label}</button>`).join('')}
     </div>
+    ${custom ? `
+    <div class="card custom-range" role="group" aria-label="自訂日期區間">
+      <label><span>從</span><input type="date" id="range-start" value="${esc(cr.start)}" max="9999-12-31" aria-label="開始日期"></label>
+      <label><span>到</span><input type="date" id="range-end" value="${esc(cr.end)}" max="9999-12-31" aria-label="結束日期"></label>
+    </div>` : ''}
 
     <div class="tiles">
       <div class="card tile"><div class="label">收入 NT$</div><div class="value num" style="color:var(--income)">${formatMinor(sum.income, 'TWD')}</div></div>
@@ -667,6 +679,17 @@ $screen.addEventListener('change', (e) => {
   }
 });
 
+// 自訂區間：用日曆選了開始或結束日期（清空就維持原本的日期）
+$screen.addEventListener('change', (e) => {
+  if (ui.tab !== 'stats' || (e.target.id !== 'range-start' && e.target.id !== 'range-end')) return;
+  const start = $screen.querySelector('#range-start')?.value;
+  const end = $screen.querySelector('#range-end')?.value;
+  const old = normalizeDateRange(store.get().meta.customStart, store.get().meta.customEnd, localDate());
+  const r = normalizeDateRange(start || old.start, end || old.end, localDate());
+  store.setMeta({ customStart: r.start, customEnd: r.end }); // 記住選擇
+  renderStats();
+});
+
 $screen.addEventListener('change', (e) => {
   if (ui.tab !== 'stats' || e.target.id !== 'sort-mode') return;
   store.setMeta({ sortMode: e.target.value }); // 記住選擇
@@ -716,7 +739,7 @@ $screen.addEventListener('touchend', (e) => {
 /** 往前／往後移動一整段區間（「全部」不能移動；不能超過這個月，或最晚一筆紀錄的月份） */
 function shiftPeriod(dir) {
   const mode = Object.hasOwn(RANGE_MODES, store.get().meta.rangeMode ?? '') ? store.get().meta.rangeMode : '1';
-  if (mode === 'all') return;
+  if (mode === 'all' || mode === 'custom') return; // 自訂區間用日曆改日期，不左右滑動
   const next = shiftMonth(ui.month, dir * Number(mode));
   const lastMonth = latestMonth(store.get().transactions, monthKey(localDate()));
   if (dir > 0 && ui.month >= lastMonth) return;

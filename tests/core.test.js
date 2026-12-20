@@ -342,3 +342,38 @@ test('fromCsv：拒絕不存在的日期；建立時間無效時用日期代替'
   assert.equal(records.length, 1);
   assert.equal(records[0].createdAt, '2025-03-01T00:00:00.000Z');
 });
+
+// ---------- 自訂日期區間（v22） ----------
+import { dateRangeSummary, normalizeDateRange, dateRangeLabel, periodSummary as periodSummary2, RANGE_MODES as RANGE_MODES2 } from '../js/core.js';
+
+test('dateRangeSummary：只算起訖日期之間（含頭尾），和 periodSummary 的整月結果一致', () => {
+  const tx = [
+    { id: 'a', type: 'expense', categoryId: 'f', categoryName: '餐飲', twd: 100, date: '2026-11-30', createdAt: '1' },
+    { id: 'b', type: 'expense', categoryId: 'f', categoryName: '餐飲', twd: 200, date: '2026-12-01', createdAt: '2' },
+    { id: 'c', type: 'income', categoryId: 's', categoryName: '薪資', twd: 900, date: '2026-12-15', createdAt: '3' },
+    { id: 'd', type: 'expense', categoryId: 'f', categoryName: '餐飲', twd: 400, date: '2026-12-16', createdAt: '4' },
+  ];
+  const r = dateRangeSummary(tx, '2026-12-01', '2026-12-15');
+  assert.deepEqual(r.items.map((t) => t.id), ['c', 'b']);
+  assert.equal(r.expense, 200);
+  assert.equal(r.income, 900);
+  assert.equal(r.balance, 700);
+  assert.equal(dateRangeSummary(tx, '2026-12-01', '2026-12-31').expense, periodSummary2(tx, '2026-12', '2026-12').expense);
+});
+
+test('normalizeDateRange：開始晚於結束就對調；無效日期用預設（本月 1 日到今天）', () => {
+  assert.deepEqual(normalizeDateRange('2026-12-20', '2026-12-01', '2026-12-20'), { start: '2026-12-01', end: '2026-12-20' });
+  assert.deepEqual(normalizeDateRange('2026-12-05', '2026-12-05', '2026-12-20'), { start: '2026-12-05', end: '2026-12-05' });
+  assert.deepEqual(normalizeDateRange(undefined, '2026-02-30', '2026-12-20'), { start: '2026-12-01', end: '2026-12-20' });
+});
+
+test('dateRangeLabel：今年不寫年份；跨年兩邊都寫', () => {
+  assert.equal(dateRangeLabel('2026-12-01', '2026-12-20', 2026), '12月1日–12月20日');
+  assert.equal(dateRangeLabel('2026-12-05', '2026-12-05', 2026), '12月5日');
+  assert.equal(dateRangeLabel('2025-03-01', '2025-03-31', 2026), '2025年3月1日–3月31日');
+  assert.equal(dateRangeLabel('2025-12-25', '2026-01-05', 2026), '2025年12月25日–2026年1月5日');
+});
+
+test('RANGE_MODES 有「自訂」', () => {
+  assert.equal(RANGE_MODES2.custom, '自訂');
+});

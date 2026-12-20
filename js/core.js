@@ -90,9 +90,17 @@ export function shiftMonth(key, delta) {
  * byCategory（支出）、incomeByCategory（收入）都是 [{categoryId, name, twd}]，依「分類清單順序」排列（顏色跟著分類走，不跟排名走）。
  */
 export function periodSummary(transactions, startKey, endKey, categories = []) {
-  const items = transactions
-    .filter((t) => { const k = monthKey(t.date); return k >= startKey && k <= endKey; })
-    .sort((a, b) => (b.date + b.createdAt).localeCompare(a.date + a.createdAt));
+  return summarize(transactions.filter((t) => { const k = monthKey(t.date); return k >= startKey && k <= endKey; }), categories);
+}
+
+/** 自訂日期區間的統計：startDate～endDate（YYYY-MM-DD，含頭尾） */
+export function dateRangeSummary(transactions, startDate, endDate, categories = []) {
+  return summarize(transactions.filter((t) => t.date >= startDate && t.date <= endDate), categories);
+}
+
+/** 加總一批紀錄：收入、支出、結餘、各分類金額（依分類清單順序），明細新的在前 */
+function summarize(list, categories) {
+  const items = [...list].sort((a, b) => (b.date + b.createdAt).localeCompare(a.date + a.createdAt));
   let income = 0;
   let expense = 0;
   const maps = { expense: new Map(), income: new Map() };
@@ -122,7 +130,27 @@ export function monthSummary(transactions, key, categories = []) {
 // ---------- 時間區間 ----------
 
 /** 統計頁可選的區間：值是月數，'all'＝從開始記帳到現在 */
-export const RANGE_MODES = { 1: '1個月', 3: '3個月', 6: '6個月', 12: '1年', 36: '3年', all: '全部' };
+export const RANGE_MODES = { 1: '1個月', 3: '3個月', 6: '6個月', 12: '1年', 36: '3年', all: '全部', custom: '自訂' };
+
+/**
+ * 自訂區間的起訖日期：開始晚於結束就對調；日期無效（或還沒選過）就用「本月 1 日～今天」。
+ * today：YYYY-MM-DD
+ */
+export function normalizeDateRange(start, end, today) {
+  const s = isValidLocalDate(start) ? start : `${today.slice(0, 7)}-01`;
+  const e = isValidLocalDate(end) ? end : today;
+  return s <= e ? { start: s, end: e } : { start: e, end: s };
+}
+
+/** 自訂區間標題：12月1日–12月20日；不是今年就加年份；跨年兩邊都寫 */
+export function dateRangeLabel(start, end, thisYear) {
+  const [y1, m1, d1] = start.split('-').map(Number);
+  const [y2, m2, d2] = end.split('-').map(Number);
+  const fmt = (y, m, d, withYear) => `${withYear ? `${y}年` : ''}${m}月${d}日`;
+  if (start === end) return fmt(y1, m1, d1, y1 !== thisYear);
+  if (y1 === y2) return `${fmt(y1, m1, d1, y1 !== thisYear)}–${fmt(y2, m2, d2, false)}`;
+  return `${fmt(y1, m1, d1, true)}–${fmt(y2, m2, d2, true)}`;
+}
 
 /**
  * 算出區間的起訖月份。endKey 是區間最後一個月；'all' 從最早一筆紀錄的月份到 endKey。
