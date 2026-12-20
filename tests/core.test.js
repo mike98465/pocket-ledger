@@ -296,3 +296,49 @@ test('visibleCategories：展開時全部顯示', () => {
   assert.equal(r.list.length, 15);
   assert.equal(r.hasMore, true);
 });
+
+// ---------- code review 修正（v21） ----------
+import { toTwd as toTwd2, parseAmount as parseAmount2, evalExpression as evalExpression2, MAX_MINOR, isValidLocalDate, fromCsv as fromCsv2 } from '../js/core.js';
+
+test('toTwd：剛好 .5 要進位（不能被浮點誤差算成 .4999）', () => {
+  assert.equal(toTwd2(1000, 'USD', 32.55), 326);
+  assert.equal(toTwd2(3000, 'USD', 32.55), 977);
+  assert.equal(toTwd2(1, 'USD', 30), 0);
+  assert.equal(toTwd2(5, 'USD', 30), 2); // 1.5 → 2
+  assert.equal(toTwd2(500, 'TWD'), 500);
+  // 極大金額仍精確：1e11 分 × 32.5512 = 32,551,200,000 元
+  assert.equal(toTwd2(MAX_MINOR, 'USD', 32.5512), 32551200000);
+});
+
+test('parseAmount：0、負數、超過上限都回傳 null', () => {
+  assert.equal(parseAmount2('0', 'TWD'), null);
+  assert.equal(parseAmount2('-5', 'TWD'), null);
+  assert.equal(parseAmount2('-5.00', 'USD'), null);
+  assert.equal(parseAmount2(String(MAX_MINOR), 'TWD'), MAX_MINOR);
+  assert.equal(parseAmount2(String(MAX_MINOR + 1), 'TWD'), null);
+  assert.equal(parseAmount2('99999999999999999999', 'TWD'), null);
+});
+
+test('evalExpression：結果超過上限顯示「金額太大」', () => {
+  assert.deepEqual(evalExpression2('999999999×999999999', 'TWD'), { minor: null, error: '金額太大' });
+  assert.equal(evalExpression2('0', 'TWD').minor, null);
+  assert.equal(evalExpression2('5−10', 'TWD').minor, null);
+});
+
+test('isValidLocalDate：不存在的日期（13 月、2/30、平年 2/29）不算', () => {
+  assert.equal(isValidLocalDate('2024-02-29'), true);
+  assert.equal(isValidLocalDate('2025-02-29'), false);
+  assert.equal(isValidLocalDate('2025-02-30'), false);
+  assert.equal(isValidLocalDate('2025-13-01'), false);
+  assert.equal(isValidLocalDate('2025-12-31'), true);
+  assert.equal(isValidLocalDate('2025-1-01'), false);
+  assert.equal(isValidLocalDate(null), false);
+});
+
+test('fromCsv：拒絕不存在的日期；建立時間無效時用日期代替', () => {
+  const head = '日期,類型,分類,幣別,金額,匯率,台幣金額,項目,id,建立時間';
+  const { records, errors } = fromCsv2(`${head}\n2025-13-01,支出,餐飲,TWD,100,,100,a,,\n2025-02-30,支出,餐飲,TWD,100,,100,b,,\n2025-03-01,支出,餐飲,TWD,100,,100,c,,亂打`);
+  assert.equal(errors.length, 2);
+  assert.equal(records.length, 1);
+  assert.equal(records[0].createdAt, '2025-03-01T00:00:00.000Z');
+});

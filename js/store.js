@@ -1,5 +1,5 @@
 // 本機儲存（localStorage）。資料只存在這支手機的這個 App 裡。
-import { toTwd, CURRENCIES } from './core.js';
+import { toTwd, CURRENCIES, isValidMinor, isValidLocalDate, isValidTimestamp, SORT_MODES, RANGE_MODES } from './core.js';
 
 const KEY = 'pocket-ledger.v1';
 export const SLOT_COUNT = 8; // 圓餅圖分類色盤（見 css 的 --series-1..8）
@@ -32,17 +32,19 @@ const safeIcon = (icon, type, name) => (ICON_CHOICES.includes(icon) ? icon : ico
 const SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 export const isSafeId = (id) => typeof id === 'string' && SAFE_ID.test(id);
 const TYPES = ['expense', 'income'];
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export function uid() {
   if (globalThis.crypto?.randomUUID) return crypto.randomUUID();
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
 }
 
+/** 本機資料的結構版本；改了資料結構就加一，並在 migrate() 補上轉換步驟 */
+export const SCHEMA_VERSION = 2;
+
 function defaults() {
   let slot = 0;
   return {
-    version: 1,
+    version: SCHEMA_VERSION,
     categories: DEFAULT_CATEGORIES.map(([type, name]) => ({
       id: uid(),
       type,
@@ -69,8 +71,15 @@ export function load() {
       migrate();
       return state;
     } catch {
-      // 資料損毀：先另存一份，不直接覆蓋
-      localStorage.setItem(`${KEY}.corrupt-${Date.now()}`, raw);
+      // 資料損毀：先另存一份，不直接覆蓋。另存失敗（例如空間已滿）就停下來，不能用空白資料蓋掉原資料
+      try {
+        localStorage.setItem(`${KEY}.corrupt-${Date.now()}`, raw);
+      } catch (e) {
+        const err = new Error('記帳資料損毀，且儲存空間不足、無法另存副本');
+        err.name = 'CorruptDataError';
+        err.cause = e;
+        throw err;
+      }
     }
   }
   state = defaults();
@@ -78,12 +87,22 @@ export function load() {
   return state;
 }
 
-/** 舊版資料補上新欄位 */
+/** 舊版資料依版本號逐步轉換到 SCHEMA_VERSION */
 function migrate() {
+  const from = Number.isInteger(state.version) ? state.version : 1;
+  // 依版本號逐步轉換：之後改資料結構時，在這裡加 `if (from < 3) { ... }`
+  if (from < 2) {
+    // v1 → v2：toTwd 改成整數計算（舊版遇到剛好 .5 會少 1 元），美金紀錄的台幣金額重算一次
+    for (const t of state.transactions || []) {
+      if (t.currency === 'USD' && t.rate > 0 && Number.isSafeInteger(t.amount)) t.twd = toTwd(t.amount, 'USD', t.rate);
+    }
+  }
+  state.version = Math.max(from, SCHEMA_VERSION);
+  // 每次都檢查：缺的欄位補上（可能是更舊的資料，或被手動改過）
   if (!state.budgets) state.budgets = { total: null, byCategory: {} };
   if (!state.budgets.byCategory) state.budgets.byCategory = {};
   if (!state.security) state.security = defaultSecurity();
-  // v10 之前沒有圖示；不在清單裡的圖示（例如舊版還原進來的 HTML）也換回預設
+  // 圖示要在清單裡（v10 之前沒有圖示；舊版還原進來的 HTML 也換回預設）
   for (const c of state.categories) c.icon = safeIcon(c.icon, c.type, c.name);
 }
 
@@ -93,7 +112,21 @@ function defaultSecurity() {
 }
 
 export function save() {
-  localStorage.setItem(KEY, JSON.stringify(state));
+  try {
+    localStorage.setItem(KEY, JSON.stringify(state));
+  } catch (e) {
+    // 存檔失敗（例如空間已滿）：記憶體回到上次成功存下的內容，畫面才不會顯示其實沒存到的資料
+    const prev = localStorage.getItem(KEY);
+    if (prev) {
+      try {
+        state = JSON.parse(prev);
+        migrate();
+      } catch {
+        // 上次存的內容也讀不出來：保留記憶體現況，下面照樣丟出原本的存檔錯誤
+      }
+    }
+    throw e;
+  }
 }
 
 export const get = () => state;
@@ -317,8 +350,8 @@ function cleanCategory(bc) {
 /** 備份裡的一筆紀錄 → 乾淨的紀錄（台幣金額重算）；格式不對回傳 null（略過） */
 function cleanTransaction(t) {
   if (!t || !TYPES.includes(t.type) || !Object.hasOwn(CURRENCIES, t.currency)) return null;
-  if (typeof t.date !== 'string' || !DATE_RE.test(t.date) || Number.isNaN(Date.parse(t.date))) return null;
-  if (!Number.isSafeInteger(t.amount) || t.amount <= 0) return null;
+  if (!isValidLocalDate(t.date)) return null;
+  if (!isValidMinor(t.amount)) return null;
   const rate = t.currency === 'USD' ? Number(t.rate) : null;
   if (t.currency === 'USD' && !(rate > 0 && Number.isFinite(rate))) return null;
   return {
@@ -332,7 +365,7 @@ function cleanTransaction(t) {
     twd: toTwd(t.amount, t.currency, rate),
     date: t.date,
     note: typeof t.note === 'string' ? t.note.trim() : '',
-    createdAt: typeof t.createdAt === 'string' && !Number.isNaN(Date.parse(t.createdAt)) ? t.createdAt : `${t.date}T00:00:00.000Z`,
+    createdAt: isValidTimestamp(t.createdAt) ? t.createdAt : `${t.date}T00:00:00.000Z`,
   };
 }
 
@@ -376,15 +409,16 @@ export function restoreBackup(raw) {
     if (clash) { c.color = null; c.color = nextColor('expense'); }
   }
 
-  const validAmount = (n) => Number.isSafeInteger(n) && n > 0;
+  const validAmount = isValidMinor;
   const byCategory = {};
   for (const [id, amount] of Object.entries(data.budgets?.byCategory || {})) {
     const to = idMap.get(id);
     if (to && validAmount(amount)) byCategory[to] = amount;
   }
   state.budgets = { total: validAmount(data.budgets?.total) ? data.budgets.total : null, byCategory };
-  if (typeof data.settings?.sortMode === 'string') state.meta.sortMode = data.settings.sortMode;
-  if (typeof data.settings?.rangeMode === 'string') state.meta.rangeMode = data.settings.rangeMode;
+  // 只接受清單裡的選項（用 hasOwn，"toString" 這類原型上的名稱不算）
+  if (Object.hasOwn(SORT_MODES, data.settings?.sortMode ?? '')) state.meta.sortMode = data.settings.sortMode;
+  if (Object.hasOwn(RANGE_MODES, data.settings?.rangeMode ?? '')) state.meta.rangeMode = data.settings.rangeMode;
   migrate();
 
   const ids = new Set(state.transactions.map((t) => t.id));
@@ -404,6 +438,11 @@ export function restoreBackup(raw) {
     ids.add(rec.id);
     prints.add(fingerprint(rec));
     added++;
+  }
+  // 分類名稱以備份為準：這支手機原有紀錄的分類名稱也跟著同步（和 renameCategory 一樣）
+  for (const t of state.transactions) {
+    const c = categoryById(t.categoryId);
+    if (c) t.categoryName = c.name;
   }
   save();
   return { added, skipped, invalid, categories: restored.length };

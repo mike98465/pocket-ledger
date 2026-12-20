@@ -347,3 +347,84 @@ test('合併分類：不能跨支出／收入、不能合併到自己或已刪�
   store.archiveCategory(med.id);
   assert.throws(() => store.mergeCategory(food.id, med.id), /已刪除/);
 });
+
+// ---------- code review 修正（v21） ----------
+
+test('還原備份後，紀錄的分類名稱跟著分類名稱同步', () => {
+  const food = expenseCat('餐飲');
+  store.addTransaction({ type: 'expense', currency: 'TWD', amount: 100, categoryId: food.id, date: '2026-11-01', note: 'a' });
+  const backup = JSON.parse(JSON.stringify(store.exportBackup()));
+  store.renameCategory(food.id, '外食');
+  store.restoreBackup(backup);
+  assert.equal(store.categoryById(food.id).name, '餐飲');
+  assert.ok(store.get().transactions.every((t) => t.categoryName === store.categoryById(t.categoryId).name));
+});
+
+test('存檔失敗（空間已滿）時，記憶體回到上次存下的內容', () => {
+  const food = expenseCat('餐飲');
+  const before = store.get().transactions.length;
+  const orig = globalThis.localStorage.setItem;
+  globalThis.localStorage.setItem = () => { const e = new Error('full'); e.name = 'QuotaExceededError'; throw e; };
+  try {
+    assert.throws(() => store.addTransaction({ type: 'expense', currency: 'TWD', amount: 100, categoryId: food.id, date: '2026-11-01', note: 'a' }), /full/);
+  } finally {
+    globalThis.localStorage.setItem = orig;
+  }
+  assert.equal(store.get().transactions.length, before);
+});
+
+test('資料損毀又無法另存副本時，不覆蓋原資料並丟出清楚的錯誤', () => {
+  mem.clear();
+  mem.set('pocket-ledger.v1', '{壞掉的');
+  const orig = globalThis.localStorage.setItem;
+  globalThis.localStorage.setItem = () => { const e = new Error('full'); e.name = 'QuotaExceededError'; throw e; };
+  try {
+    assert.throws(() => store.load(), (e) => e.name === 'CorruptDataError');
+  } finally {
+    globalThis.localStorage.setItem = orig;
+  }
+  assert.equal(mem.get('pocket-ledger.v1'), '{壞掉的');
+});
+
+test('資料版本：舊資料讀進來後升到目前版本並補齊欄位', () => {
+  mem.clear();
+  mem.set('pocket-ledger.v1', JSON.stringify({ version: 1, categories: [], transactions: [], meta: {} }));
+  const s = store.load();
+  assert.equal(s.version, store.SCHEMA_VERSION);
+  assert.ok(s.budgets && s.security);
+});
+
+test('還原備份：排序／區間設定不是有效選項（例如 "toString"）就忽略', () => {
+  const backup = JSON.parse(JSON.stringify(store.exportBackup()));
+  backup.settings = { sortMode: 'toString', rangeMode: 'constructor' };
+  store.setMeta({ sortMode: 'amountDesc', rangeMode: '3' });
+  store.restoreBackup(backup);
+  assert.equal(store.get().meta.sortMode, 'amountDesc');
+  assert.equal(store.get().meta.rangeMode, '3');
+});
+
+test('還原備份：金額超過上限、日期不存在的紀錄算格式錯誤', () => {
+  const food = expenseCat('餐飲');
+  const backup = JSON.parse(JSON.stringify(store.exportBackup()));
+  const base = { type: 'expense', currency: 'TWD', categoryId: food.id, categoryName: '餐飲', note: 'x' };
+  backup.transactions = [
+    { ...base, id: 'big', amount: 999999998000000000, date: '2026-01-01' },
+    { ...base, id: 'feb30', amount: 100, date: '2025-02-30' },
+    { ...base, id: 'ok', amount: 100, date: '2024-02-29' },
+  ];
+  const r = store.restoreBackup(backup);
+  assert.equal(r.invalid, 2);
+  assert.equal(r.added, 1);
+});
+
+test('資料版本 v1 → v2：美金紀錄的台幣金額用新的四捨五入重算', () => {
+  mem.clear();
+  const old = { version: 1, categories: [], transactions: [
+    { id: 'u1', type: 'expense', currency: 'USD', amount: 1000, rate: 32.55, twd: 325, categoryId: 'x', categoryName: '餐飲', date: '2025-01-01', note: 'a' },
+    { id: 't1', type: 'expense', currency: 'TWD', amount: 80, rate: null, twd: 80, categoryId: 'x', categoryName: '餐飲', date: '2025-01-01', note: 'b' },
+  ], meta: {} };
+  mem.set('pocket-ledger.v1', JSON.stringify(old));
+  const s = store.load();
+  assert.equal(s.transactions.find((t) => t.id === 'u1').twd, 326);
+  assert.equal(s.transactions.find((t) => t.id === 't1').twd, 80);
+});

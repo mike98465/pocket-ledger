@@ -5,6 +5,15 @@ export const CURRENCIES = {
   USD: { symbol: 'US$', decimals: 2 },
 };
 
+/**
+ * 單筆金額上限（最小單位）：台幣 1000 億元、美金 10 億元。
+ * 輸入、算式、CSV 匯入、備份還原都用這個上限，存得進去的就一定還原得回來。
+ */
+export const MAX_MINOR = 100_000_000_000;
+
+/** 金額是否有效：大於 0 的整數且不超過上限 */
+export const isValidMinor = (n) => Number.isSafeInteger(n) && n > 0 && n <= MAX_MINOR;
+
 /** 把使用者輸入的字串轉成「最小單位整數」（TWD=元、USD=分）。無效回傳 null。 */
 export function parseAmount(text, currency) {
   const { decimals } = CURRENCIES[currency];
@@ -13,7 +22,7 @@ export function parseAmount(text, currency) {
   if (!re.test(s)) return null;
   const [int, frac = ''] = s.split('.');
   const minor = Number(int) * 10 ** decimals + Number((frac + '0'.repeat(decimals)).slice(0, decimals) || 0);
-  return minor > 0 ? minor : null;
+  return isValidMinor(minor) ? minor : null;
 }
 
 /** 最小單位 → 顯示用數字字串（含千分位）。 */
@@ -34,11 +43,18 @@ export function minorToInput(minor, currency) {
   return decimals ? (minor / 10 ** decimals).toFixed(decimals) : String(minor);
 }
 
-/** 換算成新台幣整數（四捨五入）。rate = 1 USD 兌多少 TWD。 */
+/**
+ * 換算成新台幣整數（四捨五入，.5 進位）。rate = 1 USD 兌多少 TWD（最多 4 位小數）。
+ * 用整數（BigInt）計算：浮點數乘法會把 325.5 算成 325.4999…，少 1 元。
+ */
 export function toTwd(minor, currency, rate) {
   if (currency === 'TWD') return minor;
   if (!(rate > 0)) throw new Error('USD 需要有效匯率');
-  return Math.round((minor * rate) / 100);
+  const rate4 = BigInt(Math.round(rate * 10000)); // 匯率 × 10000
+  const p = BigInt(minor) * rate4; // 單位：台幣 ÷ 1,000,000（美分 ÷ 100、匯率 ÷ 10000）
+  const abs = p < 0n ? -p : p;
+  const twd = (abs + 500000n) / 1000000n;
+  return Number(p < 0n ? -twd : twd);
 }
 
 /** 本地日期 YYYY-MM-DD */
@@ -46,6 +62,17 @@ export function localDate(d = new Date()) {
   const p = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
+
+/** 是不是存在的本地日期 YYYY-MM-DD（排除 13 月、2 月 30 日、平年 2 月 29 日等） */
+export function isValidLocalDate(s) {
+  if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const [y, m, d] = s.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+}
+
+/** 是不是有效的時間字串（建立時間用） */
+export const isValidTimestamp = (s) => typeof s === 'string' && s !== '' && !Number.isNaN(Date.parse(s));
 
 export function monthKey(dateStr) {
   return dateStr.slice(0, 7);
@@ -170,6 +197,7 @@ export function evalExpression(expr, currency) {
   const minor = Math.round(total * 10 ** decimals + Number.EPSILON * 10);
   if (!Number.isFinite(minor)) return { minor: null, error: '算式有誤' };
   if (minor <= 0) return { minor: null, error: '金額要大於 0' };
+  if (minor > MAX_MINOR) return { minor: null, error: '金額太大' };
   return { minor, error: '' };
 }
 
@@ -356,7 +384,7 @@ export function fromCsv(text) {
     const date = get(r, '日期');
     const type = TYPE_FROM_LABEL[get(r, '類型')];
     const currency = get(r, '幣別').toUpperCase();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return errors.push(`第 ${line} 列：日期格式錯誤`);
+    if (!isValidLocalDate(date)) return errors.push(`第 ${line} 列：日期格式錯誤或不存在`);
     if (!type) return errors.push(`第 ${line} 列：類型要是「支出」或「收入」`);
     if (!CURRENCIES[currency]) return errors.push(`第 ${line} 列：幣別只支援 TWD、USD`);
     const amount = parseAmount(get(r, '金額'), currency);
@@ -364,7 +392,7 @@ export function fromCsv(text) {
     let rate = null;
     if (currency === 'USD') {
       rate = Number(get(r, '匯率'));
-      if (!(rate > 0)) return errors.push(`第 ${line} 列：美金需要匯率`);
+      if (!(rate > 0 && Number.isFinite(rate))) return errors.push(`第 ${line} 列：美金需要匯率`);
     }
     records.push({
       id: get(r, 'id') || null,
@@ -376,7 +404,7 @@ export function fromCsv(text) {
       twd: toTwd(amount, currency, rate),
       date,
       note: get(r, '項目'),
-      createdAt: get(r, '建立時間') || `${date}T00:00:00.000Z`,
+      createdAt: isValidTimestamp(get(r, '建立時間')) ? get(r, '建立時間') : `${date}T00:00:00.000Z`,
     });
   });
   return { records, errors };

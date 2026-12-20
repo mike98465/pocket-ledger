@@ -11,7 +11,7 @@ import {
 
 const RATE_URL = 'https://open.er-api.com/v6/latest/USD';
 const RATE_MAX_AGE = 6 * 3600 * 1000;
-const APP_VERSION = 'v20'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
+const APP_VERSION = 'v21'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
 
 const $screen = document.getElementById('screen');
 const $sheet = document.getElementById('sheet');
@@ -63,19 +63,32 @@ function dayLabel(dateStr) {
 
 // ---------- 匯率 ----------
 
+const RATE_TIMEOUT = 8000;
+let rateRequest = null; // 進行中的匯率請求：同時只發一個，其他呼叫共用
+
 async function ensureRate(force = false) {
   const cached = store.get().meta.rate;
   if (!force && cached && Date.now() - cached.fetchedAt < RATE_MAX_AGE) return cached;
+  if (!rateRequest) rateRequest = fetchRate().finally(() => { rateRequest = null; });
+  return (await rateRequest) ?? cached; // 沒網路或逾時：用上次的
+}
+
+async function fetchRate() {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), RATE_TIMEOUT);
   try {
-    const res = await fetch(RATE_URL, { cache: 'no-store' });
+    const res = await fetch(RATE_URL, { cache: 'no-store', signal: ctl.signal });
     const data = await res.json();
     const value = data?.rates?.TWD;
     if (data.result !== 'success' || !(value > 0)) throw new Error('bad rate');
     const rate = { value: Math.round(value * 10000) / 10000, fetchedAt: Date.now(), updatedAt: data.time_last_update_utc };
     store.setMeta({ rate });
     return rate;
-  } catch {
-    return cached; // 沒網路：用上次的
+  } catch (e) {
+    console.warn('匯率取得失敗', e?.name); // 只記錯誤種類，不含金額
+    return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -170,6 +183,24 @@ function canSave() {
   return draftIssue() == null;
 }
 
+/** 記帳頁的匯率說明文字 */
+function rateText(amt) {
+  if (!draft.rate) return '取得匯率中…';
+  const twd = amt ? ` · ≈ ${formatMoney(toTwd(amt, 'USD', draft.rate), 'TWD')}` : '';
+  return `匯率 ${draft.rate}${draft.rateEdited ? '（自訂）' : ''}${twd}`;
+}
+
+/** 匯率回來後的局部更新（不整頁重畫） */
+function refreshRateLine() {
+  const span = $screen.querySelector('.rate-line span');
+  if (!span || draft.currency !== 'USD') return;
+  const amt = draftAmount();
+  span.textContent = rateText(amt);
+  const line = $screen.querySelector('.budget-line');
+  if (line && draft.type === 'expense') line.outerHTML = budgetHint(amt) || '';
+  updateSaveButton();
+}
+
 // 打字時不重畫整個畫面（避免鍵盤收起），只更新儲存鈕
 function updateSaveButton() {
   const btn = $screen.querySelector('[data-act="save"]');
@@ -216,7 +247,7 @@ function renderRecord() {
         ${isExpr ? `<div class="expr-result num ${evalResult.error ? 'bad' : ''}">${evalResult.minor != null ? `= ${formatMoney(evalResult.minor, draft.currency)}` : evalResult.error}</div>` : ''}
         ${draft.currency === 'USD' ? `
           <div class="rate-line num">
-            <span>${draft.rate ? `匯率 ${draft.rate}${draft.rateEdited ? '（自訂）' : ''}${amt ? ` · ≈ ${formatMoney(toTwd(amt, 'USD', draft.rate), 'TWD')}` : ''}` : '取得匯率中…'}</span>
+            <span>${rateText(amt)}</span>
             <button data-act="edit-rate">修改</button>
           </div>` : ''}
         ${draft.type === 'expense' ? budgetHint(amt) : ''}
@@ -254,7 +285,8 @@ function renderRecord() {
     ensureRate().then((r) => {
       if (r && !draft.rateEdited && draft.rate !== r.value) {
         draft.rate = r.value;
-        if (ui.tab === 'record') renderRecord();
+        // 只更新匯率那一行、預算提示和儲存鈕：整頁重畫會讓正在打字的項目欄收起鍵盤
+        if (ui.tab === 'record') refreshRateLine();
       } else if (!r && !draft.rate && ui.tab === 'record') {
         const line = $screen.querySelector('.rate-line span');
         if (line) line.textContent = '無法取得匯率，請按「修改」手動輸入';
@@ -495,7 +527,7 @@ function txRow(t, showDate) {
   const [, m, d] = t.date.split('-').map(Number);
   return `
     <button class="tx" data-tx="${esc(t.id)}">
-      <span class="tx-icon" aria-hidden="true">${store.categoryById(t.categoryId)?.icon || store.DEFAULT_ICON}</span>
+      <span class="tx-icon" aria-hidden="true">${esc(store.categoryById(t.categoryId)?.icon || store.DEFAULT_ICON)}</span>
       <span class="body">
         <div class="title-line">
           <span class="title">${esc(t.note || t.categoryName)}</span>
@@ -521,7 +553,7 @@ function renderStats() {
   // 圓餅圖看支出還是收入（記住選擇）
   const chartType = s.meta.chartType === 'income' ? 'income' : 'expense';
   const chartWord = chartType === 'income' ? '收入' : '支出';
-  const rangeMode = s.meta.rangeMode in RANGE_MODES ? s.meta.rangeMode : '1';
+  const rangeMode = Object.hasOwn(RANGE_MODES, s.meta.rangeMode ?? '') ? s.meta.rangeMode : '1';
   // 最遠可以看到這個月；有日期在未來的紀錄就到那個月（不然那些紀錄看不到也刪不掉）
   const lastMonth = latestMonth(s.transactions, monthKey(localDate()));
   if (rangeMode === 'all' || ui.month > lastMonth) ui.month = lastMonth;
@@ -543,7 +575,7 @@ function renderStats() {
   // 點了支出分類：明細只列出這段期間該分類的支出
   const filtered = filterByCategory(sum.items, ui.focusCat);
 
-  const sortMode = s.meta.sortMode in SORT_MODES ? s.meta.sortMode : 'newest';
+  const sortMode = Object.hasOwn(SORT_MODES, s.meta.sortMode ?? '') ? s.meta.sortMode : 'newest';
   const sorted = sortItems(filtered.items, sortMode);
   // 依日期排序時按天分組；依金額排序時是一整串清單
   const days = [];
@@ -683,7 +715,7 @@ $screen.addEventListener('touchend', (e) => {
 
 /** 往前／往後移動一整段區間（「全部」不能移動；不能超過這個月，或最晚一筆紀錄的月份） */
 function shiftPeriod(dir) {
-  const mode = store.get().meta.rangeMode in RANGE_MODES ? store.get().meta.rangeMode : '1';
+  const mode = Object.hasOwn(RANGE_MODES, store.get().meta.rangeMode ?? '') ? store.get().meta.rangeMode : '1';
   if (mode === 'all') return;
   const next = shiftMonth(ui.month, dir * Number(mode));
   const lastMonth = latestMonth(store.get().transactions, monthKey(localDate()));
@@ -753,9 +785,12 @@ function pickIcon(title, current) {
 
 // ---------- 編輯面板 ----------
 
+let editorSeq = 0; // 每開一次編輯面板加一；非同步回來時用來確認還是同一個面板
+
 function openEditor(id) {
   const t = store.get().transactions.find((x) => x.id === id);
   if (!t) return;
+  const seq = ++editorSeq;
   const e = { ...t };
 
   const draw = () => {
@@ -853,9 +888,17 @@ function openEditor(id) {
     // 換幣別：金額欄位保留使用者輸入；換成 TWD 去掉小數
     if (e.currency === 'TWD') e._amt = String(e._amt).split('.')[0];
     e.amount = parseAmount(e._amt, e.currency) ?? e.amount;
-    if (e.currency === 'USD' && !e.rate) e.rate = (await ensureRate())?.value ?? null;
     draw();
     $sheet.querySelector('#e-amt').value = e._amt;
+    if (e.currency !== 'USD' || e.rate) return;
+    const r = await ensureRate();
+    // 等匯率期間，面板可能已關閉、換成別筆紀錄，或使用者已自己填匯率：這些情況都不動畫面
+    if (seq !== editorSeq || !$sheet.open || !r) return;
+    const input = $sheet.querySelector('#e-rate');
+    if (input && !input.value) {
+      input.value = r.value;
+      e.rate = r.value;
+    }
   };
 
   draw();
@@ -1320,7 +1363,9 @@ document.addEventListener('visibilitychange', () => {
 try {
   store.load();
 } catch (e) {
-  $screen.innerHTML = '<div class="empty-state">無法讀取本機儲存空間。<br>請確認不是在「私密瀏覽」模式。</div>';
+  $screen.innerHTML = e?.name === 'CorruptDataError'
+    ? '<div class="empty-state">記帳資料讀取失敗，而且 App 的儲存空間已滿、無法另存副本。<br>為了不覆蓋原本的資料，App 先停在這裡，請不要清除網站資料，並聯絡協助救回資料。</div>'
+    : '<div class="empty-state">無法讀取本機儲存空間。<br>請確認不是在「私密瀏覽」模式。</div>';
   throw e;
 }
 navigator.storage?.persist?.();
