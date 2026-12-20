@@ -11,7 +11,7 @@ import {
 
 const RATE_URL = 'https://open.er-api.com/v6/latest/USD';
 const RATE_MAX_AGE = 6 * 3600 * 1000;
-const APP_VERSION = 'v17'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
+const APP_VERSION = 'v18'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
 
 const $screen = document.getElementById('screen');
 const $sheet = document.getElementById('sheet');
@@ -223,7 +223,7 @@ function renderRecord() {
       </div>
 
       <div class="meta-row">
-        <label class="title-input"><input type="text" id="d-note" placeholder="${draft.type === 'expense' ? '買了什麼？例如：午餐便當' : '什麼收入？例如：VOO 股息'}" value="${esc(draft.note)}" maxlength="40" enterkeyhint="done" aria-label="項目（必填）" required aria-required="true"></label>
+        <label class="title-input"><input type="text" id="d-note" placeholder="${draft.type === 'expense' ? '買了什麼？例如：麥當勞' : '什麼收入？例如：VOO 股息'}" value="${esc(draft.note)}" maxlength="40" enterkeyhint="done" aria-label="項目（必填）" required aria-required="true"></label>
         <label class="date-input"><input type="date" id="d-date" value="${esc(draft.date)}" max="9999-12-31" aria-label="日期"></label>
       </div>
       <div class="suggest" aria-label="項目建議">${suggestionsHtml()}</div>
