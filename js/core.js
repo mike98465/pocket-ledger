@@ -400,3 +400,23 @@ export function needsBackupReminder({ txCount, lastBackupAt, lastDismissAt, firs
   const ref = Math.max(lastBackupAt || 0, lastDismissAt || 0, firstUseAt || 0);
   return now - ref > days * 86400000;
 }
+
+/** 記帳頁分類收合時最多佔 3 排 × 4 欄 = 12 格 */
+export const CAT_COLLAPSED_SLOTS = 12;
+
+/**
+ * 記帳頁要顯示哪些分類。
+ * 超過 12 個時，收合狀態顯示前 11 個＋「更多」鈕；選中的分類若在收合區，換到第 11 格。
+ * @returns {{ list: object[], hasMore: boolean, hidden: number }}
+ */
+export function visibleCategories(cats, selectedId, expanded, slots = CAT_COLLAPSED_SLOTS) {
+  if (cats.length <= slots) return { list: cats, hasMore: false, hidden: 0 };
+  const hidden = cats.length - (slots - 1);
+  if (expanded) return { list: cats, hasMore: true, hidden };
+  const list = cats.slice(0, slots - 1);
+  if (!list.some((c) => c.id === selectedId)) {
+    const sel = cats.find((c) => c.id === selectedId);
+    if (sel) list[slots - 2] = sel;
+  }
+  return { list, hasMore: true, hidden };
+}

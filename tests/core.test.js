@@ -265,3 +265,34 @@ test('latestMonth：有未來日期的紀錄時，統計頁可以看到那個月
   const r = periodRange('all', latestMonth(list, '2026-12'), list);
   assert.deepEqual([r.startKey, r.endKey, r.months], ['2026-11', '2027-01', 3]);
 });
+
+import { visibleCategories, CAT_COLLAPSED_SLOTS } from '../js/core.js';
+
+const mkCats = (n) => Array.from({ length: n }, (_, i) => ({ id: `c${i}` }));
+
+test('visibleCategories：12 個以內全部顯示，不需要「更多」', () => {
+  const r = visibleCategories(mkCats(12), 'c0', false);
+  assert.equal(r.list.length, 12);
+  assert.equal(r.hasMore, false);
+  assert.equal(CAT_COLLAPSED_SLOTS, 12);
+});
+
+test('visibleCategories：超過 3 排時收合成 11 個＋「更多」鈕', () => {
+  const r = visibleCategories(mkCats(15), 'c0', false);
+  assert.deepEqual(r.list.map((c) => c.id), mkCats(11).map((c) => c.id));
+  assert.equal(r.hasMore, true);
+  assert.equal(r.hidden, 4);
+});
+
+test('visibleCategories：選中的分類在收合區時，換到第 11 格讓它看得到', () => {
+  const r = visibleCategories(mkCats(15), 'c13', false);
+  assert.equal(r.list.length, 11);
+  assert.equal(r.list[10].id, 'c13');
+  assert.ok(!r.list.some((c) => c.id === 'c10'));
+});
+
+test('visibleCategories：展開時全部顯示', () => {
+  const r = visibleCategories(mkCats(15), 'c0', true);
+  assert.equal(r.list.length, 15);
+  assert.equal(r.hasMore, true);
+});

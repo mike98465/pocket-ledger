@@ -2,7 +2,7 @@ import {
   CURRENCIES, parseAmount, formatMoney, formatMinor, minorToInput, toTwd,
   localDate, monthKey, shiftMonth, monthSummary, toCsv, fromCsv, needsBackupReminder, draftProblem,
   SORT_MODES, sortItems, isDateSort, budgetStatus, budgetCrossing, monthSpending, BUDGET_WARN_RATIO,
-  periodSummary, periodRange, periodLabel, RANGE_MODES, evalExpression, hasOperator, suggestTitles, filterByCategory, latestMonth,
+  periodSummary, periodRange, periodLabel, RANGE_MODES, evalExpression, hasOperator, suggestTitles, filterByCategory, latestMonth, visibleCategories,
 } from './core.js';
 import * as store from './store.js';
 import {
@@ -11,7 +11,7 @@ import {
 
 const RATE_URL = 'https://open.er-api.com/v6/latest/USD';
 const RATE_MAX_AGE = 6 * 3600 * 1000;
-const APP_VERSION = 'v16'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
+const APP_VERSION = 'v17'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
 
 const $screen = document.getElementById('screen');
 const $sheet = document.getElementById('sheet');
@@ -85,6 +85,7 @@ const ui = {
   tab: 'record',
   month: monthKey(localDate()),
   focusCat: null,
+  catsExpanded: false, // 記帳頁分類是否展開（預設只顯示 3 排）
 };
 
 function setTab(tab) {
@@ -181,6 +182,7 @@ function renderRecord() {
   const s = store.get();
   const showBanner = needsBackupReminder({ txCount: s.transactions.length, ...s.meta });
   const catId = draftCategoryId();
+  const catView = visibleCategories(store.activeCategories(draft.type), catId, ui.catsExpanded);
   const cur = CURRENCIES[draft.currency];
   const amt = draftAmount();
   const display = draft.input ? formatExpression(draft.input) : '0';
@@ -237,10 +239,13 @@ function renderRecord() {
       </div>
       <!-- 分類放在計算機鍵盤下面、儲存鈕上面 -->
       <div class="cats" role="group" aria-label="分類">
-        ${store.activeCategories(draft.type).map((c) => `
+        ${catView.list.map((c) => `
           <button class="cat" data-cat="${esc(c.id)}" aria-pressed="${c.id === catId}">
             ${catIcon(c)}${esc(c.name)}
           </button>`).join('')}
+        ${catView.hasMore ? `<button class="cat cat-more" data-act="toggle-cats" aria-expanded="${ui.catsExpanded}">
+            ${ui.catsExpanded ? '收合 ▴' : `更多 ${catView.hidden} ▾`}
+          </button>` : ''}
       </div>
       <button class="save" data-act="save" ${canSave() ? '' : 'disabled'}>${draftIssue() ?? '儲存'}</button>
     </div>`;
@@ -294,7 +299,11 @@ $screen.addEventListener('click', (e) => {
     }
     return renderRecord();
   }
-  if (t.dataset.cat) { draft.catByType[draft.type] = t.dataset.cat; return renderRecord(); }
+  if (t.dataset.cat) {
+    draft.catByType[draft.type] = t.dataset.cat;
+    ui.catsExpanded = false; // 選好就收回 3 排
+    return renderRecord();
+  }
   if (t.dataset.suggest != null) {
     const x = lastSuggestions[Number(t.dataset.suggest)];
     if (!x) return;
@@ -316,6 +325,7 @@ $screen.addEventListener('click', (e) => {
   }
   if (act === 'save') return saveDraft();
   if (act === 'backup') return exportFull();
+  if (act === 'toggle-cats') { ui.catsExpanded = !ui.catsExpanded; return renderRecord(); }
   if (act === 'dismiss') { store.setMeta({ lastDismissAt: Date.now() }); return renderRecord(); }
 });
 
