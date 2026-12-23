@@ -222,7 +222,8 @@ h2 { font-size: 13px; font-weight: 400; color: var(--text-3); margin: 20px 4px 6
 .donut-center .c-sub { font-size: 12px; color: var(--text-2); }
 
 .legend { list-style: none; margin: 0; padding: 0; }
-.legend li { display: flex; align-items: center; gap: 10px; padding: 9px 2px; border-top: 0.5px solid var(--hairline); font-size: 15px; cursor: pointer; }
+.legend li { border-top: 0.5px solid var(--hairline); font-size: 15px; }
+.legend li button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 2px; text-align: left; }
 .legend li:first-child { border-top: 0; }
 .legend li.on { font-weight: 600; }
 .legend .swatch { width: 12px; height: 12px; border-radius: 3px; flex: none; }
@@ -348,7 +349,8 @@ h2 { font-size: 13px; font-weight: 400; color: var(--text-3); margin: 20px 4px 6
 .pin-key.text[data-pin="del"] { font-size: 26px; color: var(--text); }
 .lock-link { color: var(--accent); font-size: 15px; margin-top: 10px; padding: 8px; }
 /* 離開 App 時蓋住內容（App 切換器縮圖不露出金額） */
-body.privacy #screen, body.privacy .tabbar { visibility: hidden; }
+body.privacy #screen, body.privacy .tabbar, body.privacy #sheet, body.privacy #toast { visibility: hidden; }
+body.privacy #sheet::backdrop { visibility: hidden; }
 .row-select { font-size: 16px; border: 0; background: none; color: var(--text-3); text-align: right; text-align-last: right; }
 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

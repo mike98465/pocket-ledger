@@ -417,6 +417,123 @@ test('還原備份：金額超過上限、日期不存在的紀錄算格式錯�
   assert.equal(r.added, 1);
 });
 
+// ---------- code review 修正（v23） ----------
+
+const KEY = 'pocket-ledger.v1';
+const copies = () => [...mem.keys()].filter((k) => k.startsWith(`${KEY}.corrupt-`));
+const withFullStorage = (fn) => {
+  const orig = globalThis.localStorage.setItem;
+  globalThis.localStorage.setItem = () => { const e = new Error('full'); e.name = 'QuotaExceededError'; throw e; };
+  try { fn(); } finally { globalThis.localStorage.setItem = orig; }
+};
+const addFood = (note = 'a') => store.addTransaction({ type: 'expense', currency: 'TWD', amount: 100, categoryId: expenseCat('餐飲').id, date: '2026-11-01', note });
+
+test('匯入：不安全的 id 當成沒有 id，同一個檔案匯入兩次不重複', () => {
+  const csv = '日期,類型,分類,幣別,金額,項目,id\n2026-11-01,支出,餐飲,TWD,100,午餐,a b c\n';
+  assert.equal(store.importRecords(fromCsv(csv).records).added, 1);
+  assert.deepEqual(store.importRecords(fromCsv(csv).records), { added: 0, skipped: 1 });
+});
+
+test('還原備份：分類 id 撞到另一種類型時換新 id，原有紀錄不動', () => {
+  const food = expenseCat('餐飲');
+  addFood();
+  const backup = JSON.parse(JSON.stringify(store.exportBackup()));
+  backup.categories = [{ id: food.id, type: 'income', name: '副業' }];
+  backup.transactions = [{ id: 'in1', type: 'income', categoryId: food.id, categoryName: '副業', currency: 'TWD', amount: 5, date: '2026-11-02' }];
+  store.restoreBackup(backup);
+  const side = store.activeCategories('income').find((c) => c.name === '副業');
+  assert.notEqual(side.id, food.id);
+  assert.equal(store.categoryById(food.id).type, 'expense');
+  assert.equal(store.get().transactions.find((t) => t.id === 'in1').categoryId, side.id);
+  assert.equal(store.get().transactions.find((t) => t.note === 'a').categoryId, food.id);
+});
+
+test('還原備份：中途丟錯時，記憶體回到呼叫前的狀態', () => {
+  addFood();
+  const before = JSON.stringify(store.get());
+  const backup = JSON.parse(JSON.stringify(store.exportBackup()));
+  backup.categories = [{ id: 'new1', type: 'expense', name: '寵物' }];
+  backup.transactions = [{ get type() { throw new Error('boom'); } }];
+  assert.throws(() => store.restoreBackup(backup), /boom/);
+  assert.equal(JSON.stringify(store.get()), before);
+});
+
+test('匯率壞掉的舊資料：讀取不丟錯；備份裡壞匯率的紀錄略過', () => {
+  const usd = { id: 'u1', type: 'expense', currency: 'USD', amount: 100, rate: 1e305, twd: 1, categoryId: 'x', categoryName: '餐飲', date: '2026-01-01', note: 'a' };
+  mem.set(KEY, JSON.stringify({ version: 1, categories: [], transactions: [usd], meta: {} }));
+  assert.equal(store.load().transactions.length, 1);
+  const backup = JSON.parse(JSON.stringify(store.exportBackup()));
+  backup.transactions = [{ ...usd, id: 'u2', rate: 0.00001 }];
+  assert.equal(store.restoreBackup(backup).invalid, 1);
+});
+
+test('修改紀錄：日期或匯率無效時丟錯，原紀錄不變；新增也擋無效日期', () => {
+  const rec = addFood();
+  const before = { ...rec };
+  assert.throws(() => store.updateTransaction(rec.id, { amount: 5, date: '2026-02-30' }), /日期/);
+  assert.throws(() => store.updateTransaction(rec.id, { currency: 'USD', rate: 0 }), /匯率/);
+  assert.deepEqual(store.get().transactions[0], before);
+  assert.throws(() => store.addTransaction({ ...before, date: '' }), /日期/);
+  assert.equal(store.get().transactions.length, 1);
+});
+
+test('讀取壞掉的紀錄：好的原樣保留，原文另存一份且只存一次', () => {
+  addFood();
+  const data = JSON.parse(mem.get(KEY));
+  const good = data.transactions[0];
+  data.transactions.push(null, { ...good, id: 'bad1', date: null }, { ...good, id: 'bad2', note: 5 });
+  data.categories.push(null);
+  const raw = JSON.stringify(data);
+  mem.set(KEY, raw);
+  assert.deepEqual(store.load().transactions, [good]);
+  assert.equal(copies().length, 1);
+  assert.equal(mem.get(copies()[0]), raw);
+  store.load();
+  mem.set(KEY, raw); // 同樣的內容再讀一次也不多存
+  store.load();
+  assert.equal(copies().length, 1);
+});
+
+test('讀取缺欄位的資料：補齊，不另存副本', () => {
+  mem.set(KEY, JSON.stringify({ version: 2, categories: [] }));
+  const s = store.load();
+  assert.deepEqual(s.transactions, []);
+  assert.ok(s.meta && s.budgets && s.security);
+  assert.equal(copies().length, 0);
+});
+
+test('要拿掉壞紀錄但無法另存副本時，丟出 CorruptDataError 且不覆蓋原資料', () => {
+  const raw = JSON.stringify({ version: 2, categories: [], transactions: [null], meta: {} });
+  mem.set(KEY, raw);
+  withFullStorage(() => assert.throws(() => store.load(), (e) => e.name === 'CorruptDataError'));
+  assert.equal(mem.get(KEY), raw);
+});
+
+test('健康的資料讀取後原樣不變、不重寫', () => {
+  addFood();
+  const raw = mem.get(KEY);
+  withFullStorage(() => store.load());
+  assert.equal(JSON.stringify(store.get()), raw);
+  assert.equal(copies().length, 0);
+});
+
+test('密碼設定型別壞掉時維持上鎖', () => {
+  mem.set(KEY, JSON.stringify({ version: 2, categories: [], transactions: [], meta: {}, security: 'x' }));
+  assert.ok(store.load().security.pin);
+});
+
+test('輸錯密碼：存不進去也在記憶體累計；成功時歸零不丟錯', () => {
+  store.setPinRecord({ hash: 'h', salt: 's', iterations: 1 });
+  withFullStorage(() => {
+    for (let i = 1; i <= 5; i++) assert.equal(store.recordPinFailure((n) => (n >= 5 ? 999 : 0)), i);
+    assert.equal(store.security().lockedUntil, 999);
+    assert.throws(() => store.setMeta({ sortMode: 'oldest' }), /full/); // 別的存檔失敗不能讓次數歸零
+    assert.equal(store.security().failed, 5);
+    store.resetPinFailures();
+    assert.equal(store.security().failed, 0);
+  });
+});
+
 test('資料版本 v1 → v2：美金紀錄的台幣金額用新的四捨五入重算', () => {
   mem.clear();
   const old = { version: 1, categories: [], transactions: [

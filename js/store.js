@@ -1,5 +1,5 @@
 // 本機儲存（localStorage）。資料只存在這支手機的這個 App 裡。
-import { toTwd, CURRENCIES, isValidMinor, isValidLocalDate, isValidTimestamp, SORT_MODES, RANGE_MODES } from './core.js';
+import { toTwd, isValidRate, CURRENCIES, isValidMinor, isValidLocalDate, isValidTimestamp, SORT_MODES, RANGE_MODES } from './core.js';
 
 const KEY = 'pocket-ledger.v1';
 export const SLOT_COUNT = 8; // 圓餅圖分類色盤（見 css 的 --series-1..8）
@@ -62,29 +62,101 @@ function defaults() {
 }
 
 let state = null;
+// 還沒能存進 localStorage 的密碼輸錯次數；存檔失敗退回舊內容時要蓋回去，否則等於沒有次數限制
+let pinCounters = null;
 
 export function load() {
+  pinCounters = null;
   const raw = localStorage.getItem(KEY);
   if (raw) {
+    let data = null;
     try {
-      state = JSON.parse(raw);
-      migrate();
-      return state;
+      data = JSON.parse(raw);
     } catch {
-      // 資料損毀：先另存一份，不直接覆蓋。另存失敗（例如空間已滿）就停下來，不能用空白資料蓋掉原資料
-      try {
-        localStorage.setItem(`${KEY}.corrupt-${Date.now()}`, raw);
-      } catch (e) {
-        const err = new Error('記帳資料損毀，且儲存空間不足、無法另存副本');
-        err.name = 'CorruptDataError';
-        err.cause = e;
-        throw err;
-      }
+      // 不是 JSON：往下另存副本
     }
+    if (isObject(data)) {
+      state = data;
+      const { changed, removed } = repair();
+      if (removed) keepCopy(raw); // 要拿掉任何內容前，先保留完整原文
+      migrate();
+      if (changed) {
+        try {
+          localStorage.setItem(KEY, JSON.stringify(state));
+        } catch {
+          // 修好的內容暫時存不進去：原資料和副本都還在，先用記憶體裡的版本
+        }
+      }
+      return state;
+    }
+    // 資料損毀：先另存一份，不直接覆蓋
+    keepCopy(raw);
   }
   state = defaults();
   save();
   return state;
+}
+
+/** 另存原始資料（同樣內容已經存過就不再存）。存不進去就停下來，不能蓋掉原資料 */
+function keepCopy(raw) {
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (k?.startsWith(`${KEY}.corrupt-`) && localStorage.getItem(k) === raw) return;
+  }
+  try {
+    localStorage.setItem(`${KEY}.corrupt-${Date.now()}`, raw);
+  } catch (e) {
+    const err = new Error('記帳資料損毀，且儲存空間不足、無法另存副本');
+    err.name = 'CorruptDataError';
+    err.cause = e;
+    throw err;
+  }
+}
+
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+// 只檢查「缺了會讓畫面壞掉或加總出錯」的欄位；舊版存得進去的資料不要在這裡被嫌
+const isUsableCategory = (c) => isObject(c) && typeof c.id === 'string' && c.id !== ''
+  && TYPES.includes(c.type) && typeof c.name === 'string';
+const isUsableTransaction = (t) => isObject(t) && typeof t.id === 'string' && t.id !== ''
+  && TYPES.includes(t.type) && Object.hasOwn(CURRENCIES, t.currency)
+  && Number.isInteger(t.amount) && t.amount > 0 && Number.isFinite(t.twd)
+  && isValidLocalDate(t.date) && (t.note == null || typeof t.note === 'string');
+
+/**
+ * 補上缺的部分、拿掉壞掉的項目。
+ * 回傳 { changed: 有改過, removed: 有原本的內容被拿掉（要先另存副本） }
+ */
+function repair() {
+  let changed = false;
+  let removed = false;
+  let base = null;
+  const fallback = (key) => (base ||= defaults())[key];
+  const ensure = (obj, key, ok, make) => {
+    if (ok(obj[key])) return;
+    if (obj[key] != null) removed = true;
+    obj[key] = make();
+    changed = true;
+  };
+  ensure(state, 'categories', Array.isArray, () => fallback('categories'));
+  ensure(state, 'transactions', Array.isArray, () => []);
+  ensure(state, 'meta', isObject, () => fallback('meta'));
+  for (const [key, ok] of [['categories', isUsableCategory], ['transactions', isUsableTransaction]]) {
+    const good = state[key].filter(ok);
+    if (good.length === state[key].length) continue;
+    state[key] = good;
+    changed = removed = true;
+  }
+  // budgets、security 整個沒有的情況由 migrate() 補；這裡只處理型別錯掉的
+  if (state.budgets != null) {
+    ensure(state, 'budgets', isObject, () => ({ total: null, byCategory: {} }));
+    if (state.budgets.byCategory != null) ensure(state.budgets, 'byCategory', isObject, () => ({}));
+  }
+  if (state.security != null) {
+    // 密碼設定壞掉時維持上鎖（只能用「忘記密碼」清除），不能因此變成沒有密碼
+    ensure(state, 'security', isObject, () => ({ ...defaultSecurity(), pin: { damaged: true } }));
+  }
+  return { changed, removed };
 }
 
 /** 舊版資料依版本號逐步轉換到 SCHEMA_VERSION */
@@ -94,7 +166,7 @@ function migrate() {
   if (from < 2) {
     // v1 → v2：toTwd 改成整數計算（舊版遇到剛好 .5 會少 1 元），美金紀錄的台幣金額重算一次
     for (const t of state.transactions || []) {
-      if (t.currency === 'USD' && t.rate > 0 && Number.isSafeInteger(t.amount)) t.twd = toTwd(t.amount, 'USD', t.rate);
+      if (t.currency === 'USD' && isValidRate(Number(t.rate)) && Number.isSafeInteger(t.amount)) t.twd = toTwd(t.amount, 'USD', t.rate);
     }
   }
   state.version = Math.max(from, SCHEMA_VERSION);
@@ -114,13 +186,16 @@ function defaultSecurity() {
 export function save() {
   try {
     localStorage.setItem(KEY, JSON.stringify(state));
+    pinCounters = null;
   } catch (e) {
     // 存檔失敗（例如空間已滿）：記憶體回到上次成功存下的內容，畫面才不會顯示其實沒存到的資料
     const prev = localStorage.getItem(KEY);
     if (prev) {
       try {
         state = JSON.parse(prev);
+        repair();
         migrate();
+        if (pinCounters) Object.assign(state.security, pinCounters);
       } catch {
         // 上次存的內容也讀不出來：保留記憶體現況，下面照樣丟出原本的存檔錯誤
       }
@@ -219,7 +294,12 @@ export function setCategoryIcon(id, icon) {
 
 // ---------- 交易 ----------
 
+function assertDate(date) {
+  if (!isValidLocalDate(date)) throw new Error('日期格式錯誤或不存在');
+}
+
 export function addTransaction(t) {
+  assertDate(t.date);
   const c = categoryById(t.categoryId);
   const rec = {
     id: uid(),
@@ -241,12 +321,15 @@ export function addTransaction(t) {
 
 export function updateTransaction(id, patch) {
   const t = state.transactions.find((x) => x.id === id);
-  Object.assign(t, patch);
-  const c = categoryById(t.categoryId);
-  if (c) t.categoryName = c.name;
-  t.rate = t.currency === 'USD' ? t.rate : null;
-  t.twd = toTwd(t.amount, t.currency, t.rate);
-  t.note = (t.note || '').trim();
+  // 全部檢查、算好才寫回，中途丟錯就不會留下改一半的紀錄
+  const next = { ...t, ...patch };
+  assertDate(next.date);
+  const c = categoryById(next.categoryId);
+  if (c) next.categoryName = c.name;
+  next.rate = next.currency === 'USD' ? next.rate : null;
+  next.twd = toTwd(next.amount, next.currency, next.rate);
+  next.note = (next.note || '').trim();
+  Object.assign(t, next);
   save();
 }
 
@@ -265,9 +348,10 @@ export function importRecords(records) {
   let added = 0;
   let skipped = 0;
   for (const r of records) {
-    if (r.id ? ids.has(r.id) : prints.has(fingerprint(r))) { skipped++; continue; }
+    const id = isSafeId(r.id) ? r.id : null; // 格式不對的 id 當成沒有 id，重複匯入才擋得住
+    if (id ? ids.has(id) : prints.has(fingerprint(r))) { skipped++; continue; }
     const c = categoryFor(r.type, r.categoryName);
-    const rec = { ...r, id: isSafeId(r.id) ? r.id : uid(), categoryId: c.id, categoryName: c.name };
+    const rec = { ...r, id: id || uid(), categoryId: c.id, categoryName: c.name };
     state.transactions.push(rec);
     ids.add(rec.id);
     prints.add(fingerprint(rec));
@@ -353,7 +437,7 @@ function cleanTransaction(t) {
   if (!isValidLocalDate(t.date)) return null;
   if (!isValidMinor(t.amount)) return null;
   const rate = t.currency === 'USD' ? Number(t.rate) : null;
-  if (t.currency === 'USD' && !(rate > 0 && Number.isFinite(rate))) return null;
+  if (t.currency === 'USD' && !isValidRate(rate)) return null;
   return {
     id: isSafeId(t.id) ? t.id : null,
     type: t.type,
@@ -380,8 +464,19 @@ function categoryFor(type, name) {
   return c;
 }
 
+/** 全部成功才算數：中途出錯就回到呼叫前的狀態。 */
 export function restoreBackup(raw) {
   const data = validateBackup(raw);
+  const before = JSON.stringify(state);
+  try {
+    return applyBackup(data);
+  } catch (e) {
+    state = JSON.parse(before);
+    throw e;
+  }
+}
+
+function applyBackup(data) {
   const idMap = new Map(); // 備份的分類 id → 這支手機的分類 id
   const restored = [];
   const taken = new Set(); // 已經配對過的分類 id：同一個分類不能被兩個備份分類共用
@@ -389,10 +484,11 @@ export function restoreBackup(raw) {
   for (const item of data.categories) {
     const bc = cleanCategory(item);
     if (!bc) { invalid++; continue; }
-    const local = state.categories.find((c) => c.id === bc.id && !taken.has(c.id))
+    const local = state.categories.find((c) => c.id === bc.id && c.type === bc.type && !taken.has(c.id))
       || state.categories.find((c) => !taken.has(c.id) && c.type === bc.type && c.name === bc.name);
     let id = local ? local.id : bc.id;
-    if (!isSafeId(id) || taken.has(id)) id = uid(); // 備份裡 id 格式不對或重複
+    // 備份裡 id 格式不對或重複，或這支手機的另一個分類（類型不同）已經用了這個 id
+    if (!isSafeId(id) || taken.has(id) || (!local && categoryById(id))) id = uid();
     taken.add(id);
     if (isSafeId(bc.id) && !idMap.has(bc.id)) idMap.set(bc.id, id);
     restored.push({ ...bc, id });
@@ -454,6 +550,7 @@ export const security = () => state.security;
 
 /** 設定或關閉密碼（record 為 null＝關閉） */
 export function setPinRecord(record) {
+  pinCounters = null;
   state.security.pin = record;
   state.security.failed = 0;
   state.security.lockedUntil = 0;
@@ -465,19 +562,28 @@ export function setRelockAfter(ms) {
   save();
 }
 
+/** 寫入輸錯次數；存不進去（例如空間已滿）也要在記憶體裡算數，而且不丟錯 */
+function savePinCounters(failed, lockedUntil) {
+  pinCounters = { failed, lockedUntil };
+  Object.assign(state.security, pinCounters);
+  try {
+    save();
+  } catch (e) {
+    // save() 退回舊內容時已經套回 pinCounters；這裡不往外丟，密碼對了才解得開
+    console.warn('輸錯次數無法儲存', e?.name);
+  }
+}
+
 /** 記錄一次輸錯；回傳新的 failed 次數。lockedUntil 由呼叫端依 lockoutMs 設定。 */
 export function recordPinFailure(lockedUntil) {
-  state.security.failed += 1;
-  state.security.lockedUntil = lockedUntil(state.security.failed);
-  save();
-  return state.security.failed;
+  const failed = (Number(state.security.failed) || 0) + 1;
+  savePinCounters(failed, lockedUntil(failed));
+  return failed;
 }
 
 export function resetPinFailures() {
   if (!state.security.failed && !state.security.lockedUntil) return;
-  state.security.failed = 0;
-  state.security.lockedUntil = 0;
-  save();
+  savePinCounters(0, 0);
 }
 
 /** 忘記密碼：清除這支手機上的所有記帳資料（之後可用完整備份還原）。 */
@@ -490,6 +596,7 @@ export function eraseAll() {
   }
   for (const k of keys) localStorage.removeItem(k);
   state = null;
+  pinCounters = null;
 }
 
 /** 資料大小（位元組，UTF-16 字元數 × 2 的近似值） */

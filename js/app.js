@@ -3,7 +3,7 @@ import {
   localDate, monthKey, shiftMonth, monthSummary, toCsv, fromCsv, needsBackupReminder, draftProblem,
   SORT_MODES, sortItems, isDateSort, budgetStatus, budgetCrossing, monthSpending, BUDGET_WARN_RATIO,
   periodSummary, periodRange, periodLabel, RANGE_MODES, evalExpression, hasOperator, suggestTitles, filterByCategory, latestMonth, visibleCategories,
-  dateRangeSummary, normalizeDateRange, dateRangeLabel,
+  dateRangeSummary, normalizeDateRange, dateRangeLabel, isValidRate, isValidLocalDate,
 } from './core.js';
 import * as store from './store.js';
 import {
@@ -12,7 +12,7 @@ import {
 
 const RATE_URL = 'https://open.er-api.com/v6/latest/USD';
 const RATE_MAX_AGE = 6 * 3600 * 1000;
-const APP_VERSION = 'v22'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
+const APP_VERSION = 'v23'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
 
 const $screen = document.getElementById('screen');
 const $sheet = document.getElementById('sheet');
@@ -42,13 +42,24 @@ function toast(msg, level = '') {
   toastTimer = setTimeout(() => $toast.classList.remove('show'), level ? 5000 : 2200);
 }
 
+function clearToast() {
+  clearTimeout(toastTimer);
+  $toast.textContent = '';
+  $toast.className = 'toast';
+}
+
+function reportError(e) {
+  console.error(e);
+  const quota = e?.name === 'QuotaExceededError';
+  toast(quota ? '儲存空間不足，請先匯出備份' : e?.message || '發生錯誤');
+}
+
+/** 執行會寫入資料的動作（可以是 async），出錯時告訴使用者 */
 function safe(fn) {
   try {
-    fn();
+    fn()?.catch?.(reportError);
   } catch (e) {
-    console.error(e);
-    const quota = e?.name === 'QuotaExceededError';
-    toast(quota ? '儲存空間不足，請先匯出備份' : e.message || '發生錯誤');
+    reportError(e);
   }
 }
 
@@ -56,7 +67,8 @@ function dayLabel(dateStr) {
   const [y, m, d] = dateStr.split('-').map(Number);
   const wd = WEEK[new Date(y, m - 1, d).getDay()];
   const today = localDate();
-  const yest = localDate(new Date(Date.now() - 86400000));
+  const now = new Date();
+  const yest = localDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)); // 用日曆的前一天
   const prefix = dateStr === today ? '今天 · ' : dateStr === yest ? '昨天 · ' : '';
   const year = y === new Date().getFullYear() ? '' : `${y}年`;
   return `${prefix}${year}${m}月${d}日 週${wd}`;
@@ -67,11 +79,22 @@ function dayLabel(dateStr) {
 const RATE_TIMEOUT = 8000;
 let rateRequest = null; // 進行中的匯率請求：同時只發一個，其他呼叫共用
 
-async function ensureRate(force = false) {
-  const cached = store.get().meta.rate;
-  if (!force && cached && Date.now() - cached.fetchedAt < RATE_MAX_AGE) return cached;
+/** 上次抓到的匯率；沒有或內容不合理就是 null */
+function cachedRate() {
+  const r = store.get().meta.rate;
+  return isValidRate(r?.value) ? r : null;
+}
+
+/** 實際上網抓（同時只發一個）；失敗回傳 null */
+function requestRate() {
   if (!rateRequest) rateRequest = fetchRate().finally(() => { rateRequest = null; });
-  return (await rateRequest) ?? cached; // 沒網路或逾時：用上次的
+  return rateRequest;
+}
+
+async function ensureRate() {
+  const cached = cachedRate();
+  if (cached && Date.now() - cached.fetchedAt < RATE_MAX_AGE) return cached;
+  return (await requestRate()) ?? cached; // 沒網路或逾時：用上次的
 }
 
 async function fetchRate() {
@@ -81,7 +104,7 @@ async function fetchRate() {
     const res = await fetch(RATE_URL, { cache: 'no-store', signal: ctl.signal });
     const data = await res.json();
     const value = data?.rates?.TWD;
-    if (data.result !== 'success' || !(value > 0)) throw new Error('bad rate');
+    if (data.result !== 'success' || !isValidRate(value)) throw new Error('bad rate');
     const rate = { value: Math.round(value * 10000) / 10000, fetchedAt: Date.now(), updatedAt: data.time_last_update_utc };
     store.setMeta({ rate });
     return rate;
@@ -350,16 +373,16 @@ $screen.addEventListener('click', (e) => {
   if (act === 'edit-rate') {
     const v = prompt('1 美元 = 多少新台幣？', draft.rate ?? '');
     if (v == null) return;
-    const n = Number(v);
-    if (!(n > 0 && n < 1000)) return toast('匯率格式不對');
-    draft.rate = Math.round(n * 10000) / 10000;
+    const n = Math.round(Number(v) * 10000) / 10000;
+    if (!isValidRate(n)) return toast('匯率格式不對');
+    draft.rate = n;
     draft.rateEdited = true;
     return renderRecord();
   }
   if (act === 'save') return saveDraft();
   if (act === 'backup') return exportFull();
   if (act === 'toggle-cats') { ui.catsExpanded = !ui.catsExpanded; return renderRecord(); }
-  if (act === 'dismiss') { store.setMeta({ lastDismissAt: Date.now() }); return renderRecord(); }
+  if (act === 'dismiss') return safe(() => { store.setMeta({ lastDismissAt: Date.now() }); renderRecord(); });
 });
 
 $screen.addEventListener('input', (e) => {
@@ -448,7 +471,7 @@ function budgetCard(key) {
             <span class="name">${r.icon}${esc(r.name)}</span>
             <span class="num nums">${formatMinor(r.used, 'TWD')} / ${formatMinor(r.limit, 'TWD')}</span>
           </div>
-          <div class="bar" role="progressbar" aria-label="${esc(r.name)}預算" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(st.ratio * 100)}">
+          <div class="bar" role="progressbar" aria-label="${esc(r.name)}預算" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.min(Math.round(st.ratio * 100), 100)}">
             <span style="width:${Math.min(st.ratio, 1) * 100}%"></span>
           </div>
           <div class="budget-foot num">
@@ -485,6 +508,11 @@ function saveDraft() {
     });
     draft.input = '';
     draft.note = '';
+    if (draft.rateEdited) {
+      // 自訂匯率只用到這次儲存，之後回到自動匯率
+      draft.rateEdited = false;
+      draft.rate = cachedRate()?.value ?? null;
+    }
     const saved = `已記錄 ${rec.note || rec.categoryName} ${formatMoney(rec.amount, rec.currency)}`;
     const warning = budgetAlert(rec, before);
     if (warning) {
@@ -640,11 +668,13 @@ function renderStats() {
         </div>
         <ul class="legend">
           ${chartList.map((c) => `
-            <li data-focus="${esc(c.categoryId)}" class="${ui.focusCat === c.categoryId ? 'on' : ''}">
-              <span class="swatch" style="background:${colorOf(c.categoryId)}"></span>
-              <span class="name">${iconOf(c.categoryId)}${esc(c.name)}</span>
-              <span class="pct num">${((c.twd / chartTotal) * 100).toFixed(0)}%</span>
-              <span class="amt num">${formatMoney(c.twd, 'TWD')}</span>
+            <li class="${ui.focusCat === c.categoryId ? 'on' : ''}">
+              <button type="button" data-focus="${esc(c.categoryId)}" aria-pressed="${ui.focusCat === c.categoryId}">
+                <span class="swatch" style="background:${colorOf(c.categoryId)}"></span>
+                <span class="name">${iconOf(c.categoryId)}${esc(c.name)}</span>
+                <span class="pct num">${((c.twd / chartTotal) * 100).toFixed(0)}%</span>
+                <span class="amt num">${formatMoney(c.twd, 'TWD')}</span>
+              </button>
             </li>`).join('')}
         </ul>` : `<div class="empty-state">${periodWord}還沒有${chartWord}</div>`}
     </div>
@@ -717,6 +747,8 @@ $screen.addEventListener('click', (e) => {
   if (f) {
     ui.focusCat = ui.focusCat === f.dataset.focus ? null : f.dataset.focus;
     renderStats();
+    // 用鍵盤或 VoiceOver 按圖例（detail 為 0）：重畫後把焦點放回同一列
+    if (e.detail === 0 && f.matches('button')) $screen.querySelector(`.legend button[data-focus="${CSS.escape(f.dataset.focus)}"]`)?.focus();
     const fc = store.categoryById(ui.focusCat);
     if (fc) toast(`明細只顯示「${fc.name}」的${fc.type === 'income' ? '收入' : '支出'}`);
     return;
@@ -815,6 +847,9 @@ function openEditor(id) {
   if (!t) return;
   const seq = ++editorSeq;
   const e = { ...t };
+  // 使用者在欄位裡打的原文：重畫面板時照原樣放回去，存檔時才檢查
+  e._amt = minorToInput(t.amount, t.currency);
+  e._rate = String(t.rate ?? '');
 
   const draw = () => {
     const cats = store.activeCategories(e.type);
@@ -838,14 +873,14 @@ function openEditor(id) {
             <select id="e-cur"><option ${e.currency === 'TWD' ? 'selected' : ''}>TWD</option><option ${e.currency === 'USD' ? 'selected' : ''}>USD</option></select>
           </label>
           <label class="field"><span>金額</span>
-            <input id="e-amt" class="num" inputmode="decimal" value="${minorToInput(e.amount, e.currency)}">
+            <input id="e-amt" class="num" inputmode="decimal" value="${esc(e._amt)}">
           </label>
           ${e.currency === 'USD' ? `<label class="field"><span>匯率</span>
-            <input id="e-rate" class="num" inputmode="decimal" value="${esc(e.rate ?? '')}" placeholder="1 USD = ? TWD"></label>` : ''}
+            <input id="e-rate" class="num" inputmode="decimal" value="${esc(e._rate)}" placeholder="1 USD = ? TWD"></label>` : ''}
           <label class="field"><span>分類</span>
             <select id="e-cat">${options.map((c) => `<option value="${esc(c.id)}" ${c.id === e.categoryId ? 'selected' : ''}>${esc(c.icon || '')} ${esc(c.name)}${c.archived ? '（已刪除）' : ''}</option>`).join('')}</select>
           </label>
-          <label class="field"><span>日期</span><input id="e-date" type="date" value="${esc(e.date)}"></label>
+          <label class="field"><span>日期</span><input id="e-date" type="date" value="${esc(e.date)}" max="9999-12-31"></label>
           <label class="field"><span>項目</span><input id="e-note" value="${esc(e.note)}" maxlength="40" placeholder="必填" required></label>
         </div>
         <button type="button" class="danger-btn" data-act="delete">刪除這筆</button>
@@ -855,7 +890,7 @@ function openEditor(id) {
   const readForm = () => {
     e.currency = $sheet.querySelector('#e-cur').value;
     e.categoryId = $sheet.querySelector('#e-cat').value;
-    e.date = $sheet.querySelector('#e-date').value || e.date;
+    e.date = $sheet.querySelector('#e-date').value;
     e.note = $sheet.querySelector('#e-note').value;
     e._amt = $sheet.querySelector('#e-amt').value;
     const r = $sheet.querySelector('#e-rate');
@@ -871,7 +906,6 @@ function openEditor(id) {
     if (b.dataset.type) {
       readForm();
       e.type = b.dataset.type;
-      e.amount = parseAmount(e._amt, e.currency) ?? e.amount;
       return draw();
     }
     const act = b.dataset.act;
@@ -891,8 +925,9 @@ function openEditor(id) {
       let rate = null;
       if (e.currency === 'USD') {
         rate = Number(e._rate);
-        if (!(rate > 0 && rate < 1000)) return toast('請輸入有效匯率');
+        if (!isValidRate(rate)) return toast('請輸入有效匯率');
       }
+      if (!isValidLocalDate(e.date)) return toast('請選擇有效的日期');
       safe(() => {
         store.updateTransaction(t.id, {
           type: e.type, currency: e.currency, amount, rate,
@@ -909,18 +944,16 @@ function openEditor(id) {
     if (ev.target.id !== 'e-cur') return;
     readForm();
     // 換幣別：金額欄位保留使用者輸入；換成 TWD 去掉小數
-    if (e.currency === 'TWD') e._amt = String(e._amt).split('.')[0];
-    e.amount = parseAmount(e._amt, e.currency) ?? e.amount;
+    if (e.currency === 'TWD') e._amt = e._amt.split('.')[0];
     draw();
-    $sheet.querySelector('#e-amt').value = e._amt;
-    if (e.currency !== 'USD' || e.rate) return;
+    if (e.currency !== 'USD' || e._rate) return;
     const r = await ensureRate();
     // 等匯率期間，面板可能已關閉、換成別筆紀錄，或使用者已自己填匯率：這些情況都不動畫面
     if (seq !== editorSeq || !$sheet.open || !r) return;
     const input = $sheet.querySelector('#e-rate');
     if (input && !input.value) {
       input.value = r.value;
-      e.rate = r.value;
+      e._rate = String(r.value);
     }
   };
 
@@ -1101,23 +1134,26 @@ $screen.addEventListener('click', async (e) => {
     if (!added) return;
     const c = store.activeCategories(settingsUi.catType).find((x) => x.name === name.trim());
     const icon = await pickIcon(`「${c.name}」要用哪個圖示？`, c.icon);
-    if (icon) store.setCategoryIcon(c.id, icon);
+    if (icon) safe(() => store.setCategoryIcon(c.id, icon));
     return renderSettings();
   }
   if (b.dataset.icon) {
     const c = store.categoryById(b.dataset.icon);
     const icon = await pickIcon(`「${c.name}」要用哪個圖示？`, c.icon);
-    if (icon) { store.setCategoryIcon(c.id, icon); renderSettings(); }
+    if (icon) safe(() => { store.setCategoryIcon(c.id, icon); renderSettings(); });
     return;
   }
   if (act === 'export') return exportCsv();
   if (act === 'backup-full') return exportFull();
   if (act === 'import') { $file.value = ''; return $file.click(); }
   if (act === 'refresh-rate') {
-    const r = await ensureRate(true);
-    toast(r ? `1 USD = ${r.value} TWD` : '無法連線，請稍後再試');
+    const r = await requestRate();
+    const old = cachedRate();
+    if (r) toast(`1 USD = ${r.value} TWD`);
+    else toast(old ? `抓取匯率失敗，仍使用舊匯率 ${old.value}` : '無法連線，請稍後再試', 'warn');
     if (!draft.rateEdited && r) draft.rate = r.value;
-    return renderSettings();
+    if (ui.tab === 'settings') renderSettings(); // 等待期間可能已換到別頁
+    return;
   }
 });
 
@@ -1150,9 +1186,11 @@ async function exportFull() {
   const s = store.get();
   const ok = await saveFile(`記帳完整備份-${localDate()}.json`, JSON.stringify(store.exportBackup(), null, 1), 'application/json');
   if (!ok) return;
-  store.setMeta({ lastBackupAt: Date.now() });
-  toast(`已匯出完整備份（${s.transactions.length} 筆紀錄＋設定）`);
-  render();
+  safe(() => {
+    store.setMeta({ lastBackupAt: Date.now() });
+    toast(`已匯出完整備份（${s.transactions.length} 筆紀錄＋設定）`);
+    render();
+  });
 }
 
 /** CSV：給 Excel 看，只有紀錄（不算完整備份，不更新「上次備份」）。 */
@@ -1163,10 +1201,16 @@ async function exportCsv() {
   if (ok) toast(`已匯出 ${s.transactions.length} 筆（CSV 不含設定）`);
 }
 
-$file.addEventListener('change', async () => {
+$file.addEventListener('change', () => safe(async () => {
   const f = $file.files?.[0];
   if (!f) return;
-  const text = await f.text();
+  let text;
+  try {
+    text = await f.text();
+  } catch (e) {
+    console.error(e);
+    return toast('無法讀取這個檔案');
+  }
   if (/\.json$/i.test(f.name) || text.trimStart().startsWith('{')) return restoreFromJson(text);
   const { records, errors } = fromCsv(text);
   if (!records.length) return toast(errors[0] || '沒有可匯入的資料');
@@ -1178,7 +1222,7 @@ $file.addEventListener('change', async () => {
     if (errors.length) console.warn(errors);
     render();
   });
-});
+}));
 
 function restoreFromJson(text) {
   let data;
@@ -1275,9 +1319,12 @@ function pinPad({ title, subtitle = '', cancellable = true, guard = false, forgo
           ${forgot ? '<button class="lock-link" data-pin="forgot">忘記密碼？</button>' : ''}
         </div>`;
     };
+    let done = false;
     const close = (value) => {
+      done = true;
       clearTimeout(timer);
       $lock.onclick = null;
+      $lock.onclose = null;
       $lock.close();
       resolve(value);
     };
@@ -1296,8 +1343,16 @@ function pinPad({ title, subtitle = '', cancellable = true, guard = false, forgo
       if (pin.length < PIN_LENGTH) return;
       busy = true;
       const entered = pin;
-      const r = await onSubmit(entered);
-      busy = false;
+      let r;
+      try {
+        r = await onSubmit(entered);
+      } catch (err) {
+        console.error(err);
+        r = { error: err?.name === 'QuotaExceededError' ? '儲存空間不足，請再試一次' : '發生錯誤，請再試一次' };
+      } finally {
+        busy = false;
+      }
+      if (done) return; // 等待期間已經按 Esc 取消
       if (r?.ok) return close(entered);
       pin = '';
       isError = true;
@@ -1306,6 +1361,13 @@ function pinPad({ title, subtitle = '', cancellable = true, guard = false, forgo
       draw();
     };
     $lock.oncancel = (e) => { if (!cancellable) e.preventDefault(); };
+    // 被瀏覽器關掉（Esc）：可取消的當成按取消，不能取消的重新打開。
+    // close 事件是非同步的，上一個鍵盤的事件可能在這個打開後才到，所以還開著就不處理
+    $lock.onclose = () => {
+      if (done || $lock.open) return;
+      if (cancellable) close(null);
+      else $lock.showModal();
+    };
     draw();
     if (!$lock.open) $lock.showModal();
   });
@@ -1368,6 +1430,7 @@ function forgotPin() {
 
 // 離開 App 時先蓋住畫面（App 切換器的縮圖才不會露出金額），回來時依設定決定要不要重新上鎖
 document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') clearToast(); // 提示裡可能有金額
   if (!store.security()?.pin) return;
   if (document.visibilityState === 'hidden') {
     hiddenAt = Date.now();

@@ -3,7 +3,46 @@ import assert from 'node:assert/strict';
 import {
   parseAmount, formatMoney, toTwd, monthSummary, shiftMonth,
   toCsv, fromCsv, parseCsv, needsBackupReminder, latestMonth, periodRange,
+  evalExpression, isValidRate,
 } from '../js/core.js';
+
+test('evalExpression：用分數精確計算，剛好 .5 分要進位', () => {
+  assert.equal(evalExpression('0.58×0.75', 'USD').minor, 44);
+  assert.equal(evalExpression('2.01÷2', 'USD').minor, 101);
+  assert.equal(evalExpression('1÷3×3', 'TWD').minor, 1);
+  assert.equal(evalExpression('10÷4+', 'TWD').minor, 3);
+  assert.equal(evalExpression('5÷0', 'TWD').error, '不能除以 0');
+  assert.equal(evalExpression('5−5', 'TWD').error, '金額要大於 0');
+  assert.equal(evalExpression('1−2', 'USD').error, '金額要大於 0');
+  assert.equal(evalExpression('0.001', 'USD').error, '金額要大於 0');
+  assert.equal(evalExpression(`${MAX_MINOR}`, 'TWD').minor, MAX_MINOR);
+  assert.equal(evalExpression('999999999×999999999', 'TWD').error, '金額太大');
+  assert.equal(evalExpression('1××2', 'TWD').error, '算式有誤');
+});
+
+test('匯率範圍：大於 0、小於 1000、小數 4 位後不能是 0', () => {
+  for (const ok of [0.0001, 32.5, 999.9999]) assert.ok(isValidRate(ok), String(ok));
+  for (const bad of [0, -1, 0.00001, 1000, 1e305, Infinity, NaN, '32', null]) assert.ok(!isValidRate(bad), String(bad));
+  assert.throws(() => toTwd(100, 'USD', 1e305), /有效匯率/);
+  assert.throws(() => toTwd(100, 'USD', 0.00001), /有效匯率/);
+  const { records, errors } = fromCsv('日期,類型,分類,幣別,金額,匯率\n2026-11-01,支出,餐飲,USD,1,1e305\n2026-11-01,支出,餐飲,USD,1,0.00001\n2026-11-01,支出,餐飲,USD,1,32.5\n');
+  assert.equal(records.length, 1);
+  assert.equal(errors.length, 2);
+});
+
+test('fromCsv：類型、幣別不接受原型上的名稱', () => {
+  const { records, errors } = fromCsv('日期,類型,分類,幣別,金額\n2026-11-01,constructor,餐飲,TWD,1\n2026-11-01,支出,餐飲,constructor,1\n');
+  assert.equal(records.length, 0);
+  assert.equal(errors.length, 2);
+});
+
+test("CSV 往返：本來就以 '= 開頭的項目不會少掉引號；舊版檔案照舊讀回", () => {
+  const notes = ['=1+1', "'=1+1", "''+2", "'一般", '-5'];
+  const txs = notes.map((note, i) => ({ id: `i${i}`, type: 'expense', categoryName: '餐飲', currency: 'TWD', amount: 1, twd: 1, date: '2026-11-01', note, createdAt: `2026-11-01T00:00:0${i}.000Z` }));
+  assert.deepEqual(fromCsv(toCsv(txs)).records.map((r) => r.note), notes);
+  // 舊版匯出：公式前面一個 '
+  assert.equal(fromCsv("日期,類型,分類,幣別,金額,項目\n2026-11-01,支出,餐飲,TWD,1,'=1+1\n").records[0].note, '=1+1');
+});
 
 test('parseAmount：台幣只收整數', () => {
   assert.equal(parseAmount('120', 'TWD'), 120);

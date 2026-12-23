@@ -43,13 +43,16 @@ export function minorToInput(minor, currency) {
   return decimals ? (minor / 10 ** decimals).toFixed(decimals) : String(minor);
 }
 
+/** 匯率是否有效：大於 0、小於 1000，而且取到小數 4 位後不是 0 */
+export const isValidRate = (rate) => Number.isFinite(rate) && rate > 0 && rate < 1000 && Math.round(rate * 10000) > 0;
+
 /**
  * 換算成新台幣整數（四捨五入，.5 進位）。rate = 1 USD 兌多少 TWD（最多 4 位小數）。
  * 用整數（BigInt）計算：浮點數乘法會把 325.5 算成 325.4999…，少 1 元。
  */
 export function toTwd(minor, currency, rate) {
   if (currency === 'TWD') return minor;
-  if (!(rate > 0)) throw new Error('USD 需要有效匯率');
+  if (!isValidRate(Number(rate))) throw new Error('USD 需要有效匯率');
   const rate4 = BigInt(Math.round(rate * 10000)); // 匯率 × 10000
   const p = BigInt(minor) * rate4; // 單位：台幣 ÷ 1,000,000（美分 ÷ 100、匯率 ÷ 10000）
   const abs = p < 0n ? -p : p;
@@ -204,29 +207,40 @@ export function evalExpression(expr, currency) {
     const isNum = /^\d/.test(tokens[i]);
     if (isNum !== (i % 2 === 0)) return { minor: null, error: '算式有誤' };
   }
+  // 用 BigInt 分數（分子／分母）精確計算：浮點數會把 0.58×0.75 算成 0.43499…，少 1 分
+  const toFraction = (s) => {
+    const [int, frac = ''] = s.split('.');
+    return { n: BigInt(int + frac), d: 10n ** BigInt(frac.length) };
+  };
   // 先乘除
-  const terms = [Number(tokens[0])];
+  const terms = [toFraction(tokens[0])];
   const adds = [];
   for (let i = 1; i < tokens.length; i += 2) {
     const op = OPS[tokens[i]];
-    const n = Number(tokens[i + 1]);
-    if (op === '*') terms[terms.length - 1] *= n;
+    const x = toFraction(tokens[i + 1]);
+    const last = terms[terms.length - 1];
+    if (op === '*') terms[terms.length - 1] = { n: last.n * x.n, d: last.d * x.d };
     else if (op === '/') {
-      if (n === 0) return { minor: null, error: '不能除以 0' };
-      terms[terms.length - 1] /= n;
+      if (x.n === 0n) return { minor: null, error: '不能除以 0' };
+      terms[terms.length - 1] = { n: last.n * x.d, d: last.d * x.n };
     } else {
       adds.push(op);
-      terms.push(n);
+      terms.push(x);
     }
   }
   // 再加減
   let total = terms[0];
-  adds.forEach((op, i) => { total = op === '+' ? total + terms[i + 1] : total - terms[i + 1]; });
-  const minor = Math.round(total * 10 ** decimals + Number.EPSILON * 10);
-  if (!Number.isFinite(minor)) return { minor: null, error: '算式有誤' };
-  if (minor <= 0) return { minor: null, error: '金額要大於 0' };
-  if (minor > MAX_MINOR) return { minor: null, error: '金額太大' };
-  return { minor, error: '' };
+  adds.forEach((op, i) => {
+    const x = terms[i + 1];
+    const right = x.n * total.d;
+    total = { n: total.n * x.d + (op === '+' ? right : -right), d: total.d * x.d };
+  });
+  const scaled = total.n * 10n ** BigInt(decimals);
+  // 四捨五入（.5 進位）；負數和 0 一律不收
+  const minor = scaled > 0n ? (scaled * 2n + total.d) / (total.d * 2n) : 0n;
+  if (minor <= 0n) return { minor: null, error: '金額要大於 0' };
+  if (minor > BigInt(MAX_MINOR)) return { minor: null, error: '金額太大' };
+  return { minor: Number(minor), error: '' };
 }
 
 // ---------- 項目建議 ----------
@@ -337,10 +351,12 @@ const TYPE_FROM_LABEL = { 支出: 'expense', 收入: 'income', expense: 'expense
 
 // 以這些字元開頭的儲存格，Excel 會當成公式執行 → 前面加 ' 讓它變成純文字（匯入時再拿掉）
 const FORMULA_START = /^[=+\-@\t\r]/;
+// 本來就以 ' 接這些字元開頭的文字也要多加一個 '，匯入拿掉一個後才會和原本一樣
+const QUOTED_FORMULA = /^'+[=+\-@\t\r]/;
 
 function csvCell(v) {
   let s = String(v ?? '');
-  if (FORMULA_START.test(s)) s = `'${s}`;
+  if (FORMULA_START.test(s) || QUOTED_FORMULA.test(s)) s = `'${s}`;
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
@@ -404,23 +420,25 @@ export function fromCsv(text) {
   const get = (r, k) => {
     const v = idx[k] >= 0 ? (r[idx[k]] ?? '') : '';
     // 匯出時為了防止 Excel 公式加上的 '，讀回來時拿掉
-    return (v.startsWith("'") && FORMULA_START.test(v.slice(1)) ? v.slice(1) : v).trim();
+    return (QUOTED_FORMULA.test(v) ? v.slice(1) : v).trim();
   };
   const records = [];
   rows.slice(1).forEach((r, i) => {
     const line = i + 2;
     const date = get(r, '日期');
-    const type = TYPE_FROM_LABEL[get(r, '類型')];
+    const label = get(r, '類型');
+    const type = Object.hasOwn(TYPE_FROM_LABEL, label) ? TYPE_FROM_LABEL[label] : null;
     const currency = get(r, '幣別').toUpperCase();
     if (!isValidLocalDate(date)) return errors.push(`第 ${line} 列：日期格式錯誤或不存在`);
     if (!type) return errors.push(`第 ${line} 列：類型要是「支出」或「收入」`);
-    if (!CURRENCIES[currency]) return errors.push(`第 ${line} 列：幣別只支援 TWD、USD`);
+    if (!Object.hasOwn(CURRENCIES, currency)) return errors.push(`第 ${line} 列：幣別只支援 TWD、USD`);
     const amount = parseAmount(get(r, '金額'), currency);
     if (amount == null) return errors.push(`第 ${line} 列：金額無效`);
     let rate = null;
     if (currency === 'USD') {
       rate = Number(get(r, '匯率'));
-      if (!(rate > 0 && Number.isFinite(rate))) return errors.push(`第 ${line} 列：美金需要匯率`);
+      if (!(rate > 0)) return errors.push(`第 ${line} 列：美金需要匯率`);
+      if (!isValidRate(rate)) return errors.push(`第 ${line} 列：匯率超出範圍`);
     }
     records.push({
       id: get(r, 'id') || null,
