@@ -642,9 +642,9 @@ function renderStats() {
     </div>` : ''}
 
     <div class="tiles">
-      <div class="card tile"><div class="label">收入 NT$</div><div class="value num" style="color:var(--income)">${formatMinor(sum.income, 'TWD')}</div></div>
-      <div class="card tile"><div class="label">支出 NT$</div><div class="value num" style="color:var(--expense)">${formatMinor(sum.expense, 'TWD')}</div></div>
-      <div class="card tile"><div class="label">結餘 NT$</div><div class="value num" style="color:${sum.balance < 0 ? 'var(--expense)' : 'var(--income)'}">${sum.balance < 0 ? '-' : ''}${formatMinor(Math.abs(sum.balance), 'TWD')}</div></div>
+      <div class="card tile"><div class="label">收入 NT$</div><div class="value num" style="--len:${formatMinor(sum.income, 'TWD').length};color:var(--income)">${formatMinor(sum.income, 'TWD')}</div></div>
+      <div class="card tile"><div class="label">支出 NT$</div><div class="value num" style="--len:${formatMinor(sum.expense, 'TWD').length};color:var(--expense)">${formatMinor(sum.expense, 'TWD')}</div></div>
+      <div class="card tile"><div class="label">結餘 NT$</div><div class="value num" style="--len:${formatMinor(Math.abs(sum.balance), 'TWD').length + (sum.balance < 0 ? 1 : 0)};color:${sum.balance < 0 ?'var(--expense)' : 'var(--income)'}">${sum.balance < 0 ? '-' : ''}${formatMinor(Math.abs(sum.balance), 'TWD')}</div></div>
     </div>
 
     ${single ? budgetCard(ui.month) : ''}

@@ -168,6 +168,12 @@ h2 { font-size: 14px; font-weight: 600; color: var(--text-2); margin: 24px 4px 8
 .cat .cat-ic { font-size: 16px; margin-right: 5px; }
 .cat-more { color: var(--accent); font-size: 14px; border: 2px dashed color-mix(in srgb, var(--accent) 50%, transparent); }
 .cat[aria-pressed="true"] { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); font-weight: 700; }
+/* 窄螢幕（320px）：圖示放在名稱上面，三個字的分類名稱才放得下 */
+@media (max-width: 374px) {
+  .cat { padding: 2px; font-size: 14px; line-height: 18px; }
+  .cat .cat-ic { display: block; margin: 0; font-size: 15px; line-height: 18px; }
+  .cat-more { font-size: 13px; }
+}
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 
 .meta-row { display: flex; gap: 6px; }
@@ -242,11 +248,16 @@ h2 { font-size: 14px; font-weight: 600; color: var(--text-2); margin: 24px 4px 8
 .tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); background: var(--card); border: 1px solid var(--hairline); border-radius: var(--radius); }
 .tile { padding: 10px 14px; min-width: 0; background: none; border: 0; border-radius: 0; }
 .tile .label { font-size: 13px; color: var(--text-3); }
-.tile .value { font-size: clamp(15px, 5.2vw, 22px); font-weight: 600; margin-top: 2px; overflow-wrap: anywhere; }
+.tile .value { --size: clamp(15px, 5.2vw, 22px); font-size: var(--size); font-weight: 600; margin-top: 2px; white-space: nowrap; }
 .tile:nth-child(2) { border-left: 1px solid var(--hairline); }
 .tile:nth-child(3) { grid-column: 1 / -1; grid-row: 1; text-align: right; padding-top: 12px; border-bottom: 1px solid var(--hairline); }
 .tile:nth-child(3) .label { float: left; }
-.tile:nth-child(3) .value { clear: both; display: inline-block; max-width: 100%; font-size: clamp(28px, 9.6vw, 40px); line-height: 1.15; padding-bottom: 2px; border-bottom: 3px double currentColor; }
+.tile:nth-child(3) .value { clear: both; display: inline-block; max-width: 100%; --size: clamp(28px, 9.6vw, 40px); line-height: 1.15; padding-bottom: 2px; border-bottom: 3px double currentColor; }
+/* 長金額縮小字級，數字不從中間斷行；--len 是字數，每個字抓 0.62em（留給較寬的字型） */
+@supports (font-size: 1cqi) {
+  .tile { container-type: inline-size; }
+  .tile .value { font-size: min(var(--size), calc(100cqi / (var(--len) * 0.62))); }
+}
 
 .chart-card { padding: 16px 14px 8px; }
 .chart-seg { flex: 0 0 auto; }
@@ -262,15 +273,15 @@ h2 { font-size: 14px; font-weight: 600; color: var(--text-2); margin: 24px 4px 8
 
 .legend { list-style: none; margin: 0; padding: 0; }
 .legend li { border-top: 1px solid var(--hairline); font-size: 15px; }
-.legend li button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 46px; padding: 8px 4px; border-radius: 8px; text-align: left; }
+.legend li button { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; width: 100%; min-height: 46px; padding: 8px 4px; border-radius: 8px; text-align: left; }
 .legend li button:focus-visible { outline-offset: -2px; }
 .legend li.on { font-weight: 700; }
 .legend li.on button { background: var(--fill); box-shadow: inset 3px 0 0 var(--text); padding-left: 10px; }
 .legend .swatch { width: 12px; height: 12px; border-radius: 3px; flex: none; }
-.legend .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.legend .name { flex: 1 1 4em;min-width: 0; overflow-wrap: anywhere; }
 .legend .name .cat-ic { margin-right: 6px; }
 .legend .pct { flex: none; color: var(--text-3); min-width: 40px; text-align: right; font-size: 14px; }
-.legend .amt { flex: none; min-width: 84px; text-align: right; font-size: 16px; }
+.legend .amt { flex: none; margin-left: auto; min-width: 84px; text-align: right; font-size: 16px; }
 
 .list { overflow: hidden; }
 .day-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 8px; font-size: 13px; color: var(--text-3); padding: 14px 4px 6px; }
@@ -409,8 +420,6 @@ body.privacy #sheet::backdrop { visibility: hidden; }
 
 @media (prefers-reduced-motion: no-preference) {
   .sheet[open] { animation: sheet-up 0.22s ease-out; }
-  .bar span { transform-origin: left; animation: bar-fill 0.3s ease-out; }
 }
 @keyframes sheet-up { from { transform: translateY(24px); opacity: 0.4; } }
-@keyframes bar-fill { from { transform: scaleX(0); } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
