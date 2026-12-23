@@ -12,7 +12,7 @@ import {
 
 const RATE_URL = 'https://open.er-api.com/v6/latest/USD';
 const RATE_MAX_AGE = 6 * 3600 * 1000;
-const APP_VERSION = 'v23'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
+const APP_VERSION = 'v24'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
 
 const $screen = document.getElementById('screen');
 const $sheet = document.getElementById('sheet');
@@ -265,7 +265,7 @@ function renderRecord() {
       </div>
 
       <div class="card amount-box">
-        <div class="amount num ${draft.input ? draft.type : 'empty'} ${isExpr ? 'expr' : ''}" aria-live="polite">
+        <div class="amount num ${draft.input ? draft.type : 'empty'} ${isExpr ? 'expr' : display.length > 12 ? 'xlong' : display.length > 9 ? 'long' : ''}" aria-live="polite">
           <span class="cur">${cur.symbol}</span>${display}
         </div>
         ${isExpr ? `<div class="expr-result num ${evalResult.error ? 'bad' : ''}">${evalResult.minor != null ? `= ${formatMoney(evalResult.minor, draft.currency)}` : evalResult.error}</div>` : ''}
