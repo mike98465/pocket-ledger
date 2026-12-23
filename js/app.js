@@ -1268,6 +1268,7 @@ const isStandalone = () => navigator.standalone === true || matchMedia('(display
  * 回來時照重新上鎖的設定判斷（見 lockOnLoad），不能因為剛重新載入就放行。
  */
 function markUnlocked() {
+  if (locked) return; // 例如變更密碼到一半被重新上鎖，後續流程不能留下解鎖紀錄
   const hidden = document.visibilityState === 'hidden' ? (hiddenAt ?? Date.now()) : null;
   try { sessionStorage.setItem(UNLOCK_KEY, JSON.stringify({ at: Date.now(), hiddenAt: hidden })); } catch { /* 私密模式 */ }
 }
@@ -1283,12 +1284,16 @@ function takeUnlockRecord() {
   }
 }
 
+let endActivePad = null; // 同一時間只有一個鍵盤有效（大家共用 $lock）
+
 /**
  * 全螢幕數字鍵盤。onSubmit(pin) 回傳 {ok:true} 關閉，或 {error:'訊息'} 清空重打。
- * guard：套用「輸錯太多次要等」的限制（解鎖、驗證目前密碼時）。回傳輸入的密碼，按取消回傳 null。
+ * guard：套用「輸錯太多次要等」的限制（解鎖、驗證目前密碼時）。回傳輸入的密碼；按取消、或被後開的鍵盤取代時回傳 null。
  */
 function pinPad({ title, subtitle = '', cancellable = true, guard = false, forgot = false, onSubmit }) {
   return new Promise((resolve) => {
+    endActivePad?.();
+    let done = false;
     let pin = '';
     let busy = false;
     let timer;
@@ -1296,6 +1301,7 @@ function pinPad({ title, subtitle = '', cancellable = true, guard = false, forgo
     let isError = false;
     const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', cancellable ? 'cancel' : '', '0', 'del'];
     const draw = () => {
+      if (done) return;
       clearTimeout(timer);
       const wait = guard ? store.security().lockedUntil - Date.now() : 0;
       const waiting = wait > 0;
@@ -1319,20 +1325,28 @@ function pinPad({ title, subtitle = '', cancellable = true, guard = false, forgo
           ${forgot ? '<button class="lock-link" data-pin="forgot">忘記密碼？</button>' : ''}
         </div>`;
     };
-    let done = false;
-    const close = (value) => {
+    // 作廢這個鍵盤；被取代時不關對話框，直接讓下一個接手
+    const end = (value) => {
       done = true;
       clearTimeout(timer);
+      endActivePad = null;
+      resolve(value);
+    };
+    endActivePad = () => end(null);
+    const close = (value) => {
       $lock.onclick = null;
       $lock.onclose = null;
       $lock.close();
-      resolve(value);
+      end(value);
     };
     $lock.onclick = async (e) => {
       const b = e.target.closest('[data-pin]');
       if (!b || b.disabled || busy) return;
       const k = b.dataset.pin;
-      if (k === 'cancel') return close(null);
+      if (k === 'cancel') {
+        if (cancellable) close(null);
+        return;
+      }
       if (k === 'forgot') return forgotPin();
       isError = false;
       message = subtitle;
@@ -1352,7 +1366,7 @@ function pinPad({ title, subtitle = '', cancellable = true, guard = false, forgo
       } finally {
         busy = false;
       }
-      if (done) return; // 等待期間已經按 Esc 取消
+      if (done) return; // 等待期間已經按 Esc 取消，或被後開的鍵盤取代
       if (r?.ok) return close(entered);
       pin = '';
       isError = true;
@@ -1391,7 +1405,11 @@ async function lockApp() {
   locked = true;
   if ($sheet.open) $sheet.close();
   document.body.classList.add('privacy');
-  await pinPad({ title: '輸入密碼', subtitle: '解鎖口袋記帳本', cancellable: false, guard: true, forgot: true, onSubmit: checkPin });
+  // 只有輸入正確密碼（非 null）才解鎖；鎖定畫面若被別的鍵盤取代，就重新打開
+  let pin = null;
+  while (pin == null) {
+    pin = await pinPad({ title: '輸入密碼', subtitle: '解鎖口袋記帳本', cancellable: false, guard: true, forgot: true, onSubmit: checkPin });
+  }
   locked = false;
   document.body.classList.remove('privacy');
   markUnlocked();
