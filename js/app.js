@@ -3,7 +3,7 @@ import {
   localDate, monthKey, shiftMonth, monthSummary, toCsv, fromCsv, needsBackupReminder, draftProblem,
   SORT_MODES, sortItems, isDateSort, budgetStatus, budgetCrossing, monthSpending, BUDGET_WARN_RATIO,
   periodSummary, periodRange, periodLabel, RANGE_MODES, evalExpression, hasOperator, suggestTitles, filterByCategory, latestMonth, visibleCategories,
-  dateRangeSummary, normalizeDateRange, dateRangeLabel, isValidRate, isValidLocalDate,
+  dateRangeSummary, normalizeDateRange, dateRangeLabel, isValidRate, isValidLocalDate, swipeDirection,
 } from './core.js';
 import * as store from './store.js';
 import {
@@ -12,7 +12,7 @@ import {
 
 const RATE_URL = 'https://open.er-api.com/v6/latest/USD';
 const RATE_MAX_AGE = 6 * 3600 * 1000;
-const APP_VERSION = 'v25'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
+const APP_VERSION = 'v26'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
 
 const $screen = document.getElementById('screen');
 const $sheet = document.getElementById('sheet');
@@ -757,16 +757,23 @@ $screen.addEventListener('click', (e) => {
   if (tx) openEditor(tx.dataset.tx);
 });
 
-// 左右滑動換月份
-let touchX = null;
-$screen.addEventListener('touchstart', (e) => { touchX = ui.tab === 'stats' ? e.touches[0].clientX : null; }, { passive: true });
+// 左右滑動換月份（只看單指；是不是捲動由 swipeDirection 判斷）
+let swipePoints = null;
+const touchPoint = (t) => ({ x: t.clientX, y: t.clientY });
+$screen.addEventListener('touchstart', (e) => {
+  swipePoints = ui.tab === 'stats' && e.touches.length === 1 ? [touchPoint(e.touches[0])] : null;
+}, { passive: true });
+$screen.addEventListener('touchmove', (e) => {
+  if (e.touches.length > 1) swipePoints = null;
+  swipePoints?.push(touchPoint(e.touches[0]));
+}, { passive: true });
+$screen.addEventListener('touchcancel', () => { swipePoints = null; }, { passive: true });
 $screen.addEventListener('touchend', (e) => {
-  if (touchX == null) return;
-  const dx = e.changedTouches[0].clientX - touchX;
-  touchX = null;
-  if (Math.abs(dx) < 70) return;
-  shiftPeriod(dx < 0 ? 1 : -1);
-});
+  if (!swipePoints) return;
+  const dir = swipeDirection([...swipePoints, touchPoint(e.changedTouches[0])]);
+  swipePoints = null;
+  if (dir) shiftPeriod(dir);
+}, { passive: true });
 
 /** 往前／往後移動一整段區間（「全部」不能移動；不能超過這個月，或最晚一筆紀錄的月份） */
 function shiftPeriod(dir) {
