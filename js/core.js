@@ -425,7 +425,8 @@ export function fromCsv(text) {
   const records = [];
   rows.slice(1).forEach((r, i) => {
     const line = i + 2;
-    const date = get(r, '日期');
+    // Excel 存檔會把 2026-11-01 改寫成 2026/11/1，先轉回來再檢查
+    const date = get(r, '日期').replace(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/, (_, y, m, d) => `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`);
     const label = get(r, '類型');
     const type = Object.hasOwn(TYPE_FROM_LABEL, label) ? TYPE_FROM_LABEL[label] : null;
     const currency = get(r, '幣別').toUpperCase();

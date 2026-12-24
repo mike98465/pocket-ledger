@@ -416,3 +416,25 @@ test('dateRangeLabel：今年不寫年份；跨年兩邊都寫', () => {
 test('RANGE_MODES 有「自訂」', () => {
   assert.equal(RANGE_MODES2.custom, '自訂');
 });
+
+// ---------- Excel 存檔後的日期（v25） ----------
+test('fromCsv：Excel 存檔後的 2026/11/1 日期也能匯入', () => {
+  const read = (date) => fromCsv(`日期,類型,分類,幣別,金額,項目\n${date},支出,餐飲,TWD,100,午餐\n`);
+  for (const [input, expected] of [
+    ['2026-11-01', '2026-11-01'], // 原本的格式不變
+    ['2026/11/1', '2026-11-01'],
+    ['2026/1/5', '2026-01-05'],
+    ['2026/11/05', '2026-11-05'],
+    ['2024/2/29', '2024-02-29'], // 閏年
+  ]) {
+    const { records, errors } = read(input);
+    assert.deepEqual(errors, [], input);
+    assert.equal(records[0].date, expected);
+    assert.equal(records[0].createdAt, `${expected}T00:00:00.000Z`);
+  }
+  for (const bad of ['2026/2/29', '2026/13/1', '2026/11/0', '11/1/2026', '26/11/1', '2026/11-1', '2026-11-1', '2026/11/1 08:00']) {
+    const { records, errors } = read(bad);
+    assert.equal(records.length, 0, bad);
+    assert.deepEqual(errors, ['第 2 列：日期格式錯誤或不存在'], bad);
+  }
+});
