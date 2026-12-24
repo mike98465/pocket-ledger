@@ -184,6 +184,21 @@ export function periodLabel(startKey, endKey) {
   return `${y1}年${m1}月–${y2}年${m2}月`;
 }
 
+// ---------- 左右滑動換月 ----------
+
+/**
+ * 單指手勢要換到哪一段期間：1＝下一段（左滑）、-1＝上一段（右滑）、0＝不換。
+ * points：從按下到放手依序的 [{ x, y }]。途中只要像在捲動（直移超過 12px 且不小於橫移）就不換，拉回來也一樣。
+ */
+export function swipeDirection(points) {
+  if (points.length < 2) return 0;
+  const moves = points.map((p) => ({ dx: p.x - points[0].x, dy: Math.abs(p.y - points[0].y) }));
+  if (moves.some(({ dx, dy }) => dy > 12 && dy >= Math.abs(dx))) return 0;
+  const { dx, dy } = moves[moves.length - 1];
+  if (Math.abs(dx) < 80 || Math.abs(dx) < dy * 2) return 0;
+  return dx < 0 ? 1 : -1;
+}
+
 // ---------- 計算機 ----------
 
 export const OPS = { '+': '+', '−': '-', '×': '*', '÷': '/' }; // 顯示符號 → 運算

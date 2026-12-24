@@ -438,3 +438,48 @@ test('fromCsv：Excel 存檔後的 2026/11/1 日期也能匯入', () => {
     assert.deepEqual(errors, ['第 2 列：日期格式錯誤或不存在'], bad);
   }
 });
+
+// ---------- 左右滑動換月（v26） ----------
+import { swipeDirection } from '../js/core.js';
+
+/** 由 [x, y] 座標組成手勢，起點固定在 (200, 400) */
+const swipe = (...path) => swipeDirection([[0, 0], ...path].map(([x, y]) => ({ x: 200 + x, y: 400 + y })));
+
+test('swipeDirection：左滑到下一段（1）、右滑到上一段（-1）', () => {
+  assert.equal(swipe([-60, 2], [-150, 5]), 1);
+  assert.equal(swipe([60, 2], [150, 5]), -1);
+});
+
+test('swipeDirection：捲動明細不換月', () => {
+  assert.equal(swipe([20, -100], [80, -400]), 0, '斜向上捲');
+  assert.equal(swipe([-20, 100], [-80, 400]), 0, '斜向下捲');
+  assert.equal(swipe([10, -200], [110, -330]), 0, '拇指弧線');
+  assert.equal(swipe([10, -60], [200, -70]), 0, '先捲動再橫移，放手時橫移已超過 2 倍');
+  assert.equal(swipe([40, 200], [100, 5]), 0, '往下再拉回');
+  assert.equal(swipe([-40, -200], [-100, -5]), 0, '往上再拉回');
+});
+
+test('swipeDirection：橫移剛好 80px 才算', () => {
+  assert.equal(swipe([80, 0]), -1);
+  assert.equal(swipe([-80, 0]), 1);
+  assert.equal(swipe([79, 0]), 0);
+  assert.equal(swipe([-79, 0]), 0);
+});
+
+test('swipeDirection：橫移至少是直移的 2 倍', () => {
+  assert.equal(swipe([100, 50]), -1);
+  assert.equal(swipe([-100, -50]), 1);
+  assert.equal(swipe([100, 51]), 0);
+  assert.equal(swipe([-100, -51]), 0);
+});
+
+test('swipeDirection：直移超過 12px 且不小於橫移才視為捲動', () => {
+  assert.equal(swipe([0, 12], [150, 12]), -1, '剛好 12px 是手抖');
+  assert.equal(swipe([13, 13], [150, 13]), 0, '13px 且等於橫移');
+  assert.equal(swipe([14, 13], [150, 13]), -1, '橫移較大');
+});
+
+test('swipeDirection：只有一個點或沒有點', () => {
+  assert.equal(swipe(), 0);
+  assert.equal(swipeDirection([]), 0);
+});
