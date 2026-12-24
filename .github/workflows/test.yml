@@ -1,0 +1,21 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [feat/v1]
+
+permissions:
+  contents: read
+
+jobs:
+  # job 名稱就是檢查名稱；分支保護會指定 "test"，不要改名
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - run: npm test
