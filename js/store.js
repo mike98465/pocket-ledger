@@ -368,6 +368,26 @@ export function setMeta(patch) {
   save();
 }
 
+// ---------- 外觀 ----------
+
+// 只屬於這支手機的偏好：存在獨立的鍵，不進帳本與備份。index.html 的啟動腳本也讀這個鍵
+const THEME_KEY = 'pocket-ledger.theme';
+
+/** 'light'、'dark'，其他情況（沒設定、無效值、讀不到）都是 'auto'＝跟隨系統 */
+export function getTheme() {
+  try {
+    const v = localStorage.getItem(THEME_KEY);
+    return v === 'light' || v === 'dark' ? v : 'auto';
+  } catch {
+    return 'auto'; // 儲存空間不能用：跟隨系統，不影響開啟 App
+  }
+}
+
+export function setTheme(theme) {
+  if (theme === 'auto') localStorage.removeItem(THEME_KEY);
+  else localStorage.setItem(THEME_KEY, theme);
+}
+
 // ---------- 預算 ----------
 
 /** 設定每月總預算；amount 為 null 表示取消。 */

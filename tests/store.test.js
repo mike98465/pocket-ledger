@@ -1,5 +1,6 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 // 用記憶體假裝 localStorage
 const mem = new Map();
@@ -544,4 +545,86 @@ test('資料版本 v1 → v2：美金紀錄的台幣金額用新的四捨五入�
   const s = store.load();
   assert.equal(s.transactions.find((t) => t.id === 'u1').twd, 326);
   assert.equal(s.transactions.find((t) => t.id === 't1').twd, 80);
+});
+
+// ---------- 外觀（自動／淺色／深色） ----------
+
+const THEME_KEY = 'pocket-ledger.theme';
+
+/** localStorage 全部丟例外的情況下執行 fn（例如瀏覽器封鎖網站資料） */
+function withBrokenStorage(fn) {
+  const real = globalThis.localStorage;
+  const boom = () => { throw new DOMException('denied', 'SecurityError'); };
+  globalThis.localStorage = { getItem: boom, setItem: boom, removeItem: boom };
+  try { return fn(); } finally { globalThis.localStorage = real; }
+}
+
+test('外觀：沒有值、無效值或讀取丟例外都當成自動', () => {
+  assert.equal(store.getTheme(), 'auto');
+  for (const bad of ['', 'auto', 'DARK', 'toString', '"dark"', 'null']) {
+    mem.set(THEME_KEY, bad);
+    assert.equal(store.getTheme(), 'auto', bad);
+  }
+  assert.equal(withBrokenStorage(() => store.getTheme()), 'auto');
+});
+
+test('外觀：淺色、深色存進獨立的鍵；選自動會移除該鍵', () => {
+  const ledger = mem.get('pocket-ledger.v1');
+  for (const theme of ['light', 'dark']) {
+    store.setTheme(theme);
+    assert.equal(mem.get(THEME_KEY), theme);
+    assert.equal(store.getTheme(), theme);
+  }
+  store.setTheme('auto');
+  assert.equal(mem.has(THEME_KEY), false);
+  assert.equal(store.getTheme(), 'auto');
+  assert.equal(mem.get('pocket-ledger.v1'), ledger); // 帳本一個字都沒動
+});
+
+test('外觀：不進帳本與備份，資料和備份版本不變', () => {
+  const before = Object.keys(store.exportBackup()).sort();
+  store.setTheme('dark');
+  const backup = store.exportBackup();
+  assert.deepEqual(Object.keys(backup).sort(), before);
+  assert.doesNotMatch(JSON.stringify(backup), /theme/i);
+  assert.doesNotMatch(JSON.stringify(store.get()), /theme/i);
+  assert.equal(store.SCHEMA_VERSION, 2);
+  assert.equal(store.BACKUP_VERSION, 1);
+  store.restoreBackup(JSON.parse(JSON.stringify(backup)));
+  assert.equal(store.getTheme(), 'dark'); // 還原備份不影響這支手機的外觀
+});
+
+test('外觀：index.html 在樣式表之前就套用，theme-color 一起換', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const script = html.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(script, '找不到啟動腳本');
+  assert.ok(script.index < html.indexOf('rel="stylesheet"'), '啟動腳本要在樣式表之前');
+  assert.ok(script.index > html.lastIndexOf('<meta name="theme-color"'), '啟動腳本要在 theme-color 之後');
+
+  const boot = () => {
+    const metas = [...html.matchAll(/name="theme-color" content="([^"]+)" media="([^"]+)"/g)].map(([, content, media]) => ({ content, media }));
+    const root = { dataset: {} };
+    const applyTheme = new Function('document', 'localStorage', `${script[1]}; return applyTheme;`)(
+      { documentElement: root, querySelectorAll: () => metas }, globalThis.localStorage,
+    );
+    return { applyTheme, look: () => [root.dataset.theme, ...metas.map((m) => m.content)] };
+  };
+  const auto = [undefined, '#e9eee9', '#0f1714'];
+  const dark = ['dark', '#0f1714', '#0f1714'];
+  const light = ['light', '#e9eee9', '#e9eee9'];
+
+  assert.deepEqual(boot().look(), auto);
+  mem.set(THEME_KEY, 'toString');
+  assert.deepEqual(boot().look(), auto);
+  assert.deepEqual(withBrokenStorage(() => boot().look()), auto);
+  mem.set(THEME_KEY, 'light');
+  assert.deepEqual(boot().look(), light);
+  mem.set(THEME_KEY, 'dark');
+  const page = boot();
+  assert.deepEqual(page.look(), dark);
+  // 設定頁手動切換用同一個函式
+  page.applyTheme('light');
+  assert.deepEqual(page.look(), light);
+  page.applyTheme('auto');
+  assert.deepEqual(page.look(), auto);
 });

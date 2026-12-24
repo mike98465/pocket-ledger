@@ -14,6 +14,21 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon-192.png" type="image/png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <script>
+    // 要在樣式表之前執行，啟動時才不會先閃過另一種外觀。設定頁切換外觀時也用這個函式。
+    function applyTheme(theme) {
+      const colors = { light: '#e9eee9', dark: '#0f1714' };
+      const manual = theme === 'light' || theme === 'dark';
+      if (manual) document.documentElement.dataset.theme = theme;
+      else delete document.documentElement.dataset.theme;
+      for (const m of document.querySelectorAll('meta[name="theme-color"]')) {
+        m.content = colors[manual ? theme : m.media.includes('dark') ? 'dark' : 'light'];
+      }
+    }
+    try {
+      applyTheme(localStorage.getItem('pocket-ledger.theme')); // 鍵名同 js/store.js 的 THEME_KEY
+    } catch { /* 儲存空間不能用：跟隨系統 */ }
+  </script>
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>

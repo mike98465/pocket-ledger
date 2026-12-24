@@ -322,7 +322,15 @@ h2 { font-size: 14px; font-weight: 600; color: var(--text-2); margin: 24px 4px 8
 .group { overflow: hidden; }
 .row { display: flex; align-items: center; gap: 10px; min-height: 50px; padding: 3px 14px; border-top: 1px solid var(--hairline); width: 100%; text-align: left; font-size: 16px; }
 .row:first-child { border-top: 0; }
-button.row:active { background: var(--fill); }
+button.row:active, summary.row:active { background: var(--fill); }
+/* 可收合的區塊：箭頭收合時朝右、展開時朝下 */
+summary.row { cursor: pointer; list-style: none; }
+summary.row::-webkit-details-marker { display: none; }
+summary.row::after { content: ''; flex: none; width: 9px; height: 9px; margin: 0 4px; border: solid var(--text-3); border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+details[open] > summary.row::after { transform: translateY(-3px) rotate(45deg); }
+summary.row:first-child { border-top: 1px solid var(--hairline); }
+summary.card { margin-top: 24px; }
+summary.row h2 { margin: 0; }
 .row:focus-visible, label.row:focus-within { outline: 2px solid var(--accent); outline-offset: -2px; }
 .row .grow { flex: 1 1 5em; min-width: 0; overflow-wrap: anywhere; }
 .row .detail { min-width: 0; color: var(--text-3); font-size: 15px; text-align: right; overflow-wrap: anywhere; }
@@ -339,6 +347,7 @@ span.del, span.link { display: flex; align-items: center; }
   border: 0; padding: 0; margin: auto auto 0; width: 100%; max-width: 560px;
   max-height: 92vh; border-radius: 20px 20px 0 0;
   background: var(--bg); color: var(--text);
+  box-shadow: 0 0 0 1px var(--hairline); /* 深色時背景變暗後和面板幾乎同色，靠這條線分出邊界 */
 }
 .sheet::backdrop { background: rgba(6, 16, 11, 0.5); }
 .sheet-inner { padding: 12px calc(env(safe-area-inset-right) + 16px) calc(env(safe-area-inset-bottom) + 16px) calc(env(safe-area-inset-left) + 16px); display: flex; flex-direction: column; gap: 10px; }

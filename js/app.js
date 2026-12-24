@@ -12,7 +12,7 @@ import {
 
 const RATE_URL = 'https://open.er-api.com/v6/latest/USD';
 const RATE_MAX_AGE = 6 * 3600 * 1000;
-const APP_VERSION = 'v26'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
+const APP_VERSION = 'v27'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
 
 const $screen = document.getElementById('screen');
 const $sheet = document.getElementById('sheet');
@@ -970,7 +970,9 @@ function openEditor(id) {
 
 // ---------- 設定畫面 ----------
 
-const settingsUi = { catType: 'expense' };
+const THEMES = { auto: '自動', light: '淺色', dark: '深色' };
+// open：展開中的區塊。每次操作都整頁重畫，所以要記住；只留在記憶體，重新開啟 App 就恢復收合
+const settingsUi = { catType: 'expense', open: { budgets: false, cats: false } };
 
 function renderSettings() {
   const sec = store.security();
@@ -978,6 +980,7 @@ function renderSettings() {
   const cats = store.activeCategories(settingsUi.catType);
   const last = s.meta.lastBackupAt ? new Date(s.meta.lastBackupAt).toLocaleDateString('zh-TW') : '從未備份';
   const rate = s.meta.rate;
+  const theme = store.getTheme();
   $screen.innerHTML = `
     <h1>設定</h1>
 
@@ -988,33 +991,34 @@ function renderSettings() {
         <span class="detail num">${s.budgets.total ? formatMoney(s.budgets.total, 'TWD') : '未設定'}</span>
         <span class="link">設定</span>
       </button>
-      ${store.activeCategories('expense').map((c) => `
+      <details data-fold="budgets" ${settingsUi.open.budgets ? 'open' : ''}>
+        <summary class="row"><span class="grow">各分類預算</span></summary>
+        ${store.activeCategories('expense').map((c) => `
         <button class="row" data-budget="${esc(c.id)}">
           ${catIcon(c)}
           <span class="grow">${esc(c.name)}</span>
           <span class="detail num">${s.budgets.byCategory[c.id] ? formatMoney(s.budgets.byCategory[c.id], 'TWD') : '未設定'}</span>
           <span class="link">設定</span>
         </button>`).join('')}
+      </details>
     </div>
     <p class="foot">每個月套用同一組預算，美金支出換算成台幣計算。用到 ${PCT(BUDGET_WARN_RATIO)} 時提醒快用完，超過預算時提醒超支；記帳畫面會顯示還剩多少。</p>
 
-    <h2>分類</h2>
-    <div class="seg" role="group" aria-label="分類類型" style="margin-bottom:8px">
-      <button data-ctype="expense" aria-pressed="${settingsUi.catType === 'expense'}">支出分類</button>
-      <button data-ctype="income" aria-pressed="${settingsUi.catType === 'income'}">收入分類</button>
+    <h2>外觀</h2>
+    <div class="seg" role="group" aria-label="外觀">
+      ${Object.entries(THEMES).map(([k, label]) => `<button data-look="${k}" aria-pressed="${k === theme}">${label}</button>`).join('')}
     </div>
+    <p class="foot">「自動」會跟隨 iPhone 的外觀；要隨時間切換，請在 iPhone「設定 → 螢幕顯示與亮度」開啟「自動」。</p>
+
+    <h2>備份</h2>
     <div class="card group">
-      ${cats.map((c) => `
-        <div class="row">
-          <button class="icon-pick" data-icon="${esc(c.id)}" aria-label="更換「${esc(c.name)}」的圖示">${esc(c.icon || store.DEFAULT_ICON)}</button>
-          <span class="grow">${esc(c.name)}</span>
-          <button class="link" data-rename="${esc(c.id)}">改名</button>
-          <button class="link" data-merge="${esc(c.id)}">合併</button>
-          <button class="del" data-archive="${esc(c.id)}">刪除</button>
-        </div>`).join('')}
-      <button class="row action" data-act="add-cat">＋ 新增分類</button>
+      <button class="row action" data-act="backup-full">匯出完整備份（含分類、預算、設定）</button>
+      <button class="row action" data-act="import">從備份還原</button>
+      <button class="row action" data-act="export">匯出 CSV（給 Excel 看，只有紀錄）</button>
+      <div class="row"><span class="grow">上次完整備份</span><span class="detail">${last}</span></div>
+      <div class="row"><span class="grow">紀錄筆數</span><span class="detail num">${s.transactions.length}</span></div>
     </div>
-    <p class="foot">刪除分類後，舊紀錄會保留原本的分類名稱。「合併」會把紀錄全部移到另一個分類，再移除原分類。「其他」永遠排在最後。</p>
+    <p class="foot">資料只存在這支 iPhone 的這個 App 裡。換手機或刪除 App 前，請先「匯出完整備份」存到「檔案」或雲端硬碟，新手機用「從備份還原」選那個 .json 檔即可。<br>還原時：紀錄會合併（重複的略過）；分類、預算、排序以備份為準。也可以選 CSV 檔，只匯入紀錄。</p>
 
     <h2>安全性</h2>
     <div class="card group">
@@ -1030,16 +1034,6 @@ function renderSettings() {
       : `<button class="row action" data-act="pin-on">開啟密碼（${PIN_LENGTH} 位數字）</button>`}
     </div>
     <p class="foot">開啟後，打開 App、或離開一段時間再回來，都要輸入密碼。這是「畫面鎖」：能擋住拿到你解鎖手機的人，但資料本身沒有加密。<b>忘記密碼只能清除這支手機的資料，再用完整備份還原</b>，請記得定期備份。</p>
-
-    <h2>備份</h2>
-    <div class="card group">
-      <button class="row action" data-act="backup-full">匯出完整備份（含分類、預算、設定）</button>
-      <button class="row action" data-act="import">從備份還原</button>
-      <button class="row action" data-act="export">匯出 CSV（給 Excel 看，只有紀錄）</button>
-      <div class="row"><span class="grow">上次完整備份</span><span class="detail">${last}</span></div>
-      <div class="row"><span class="grow">紀錄筆數</span><span class="detail num">${s.transactions.length}</span></div>
-    </div>
-    <p class="foot">資料只存在這支 iPhone 的這個 App 裡。換手機或刪除 App 前，請先「匯出完整備份」存到「檔案」或雲端硬碟，新手機用「從備份還原」選那個 .json 檔即可。<br>還原時：紀錄會合併（重複的略過）；分類、預算、排序以備份為準。也可以選 CSV 檔，只匯入紀錄。</p>
 
     <h2>匯率</h2>
     <div class="card group">
@@ -1059,6 +1053,26 @@ function renderSettings() {
       ? '資料存在 iPhone 系統替這個主畫面 App 單獨保留的網頁儲存空間（和 Safari 分開），不會出現在「檔案」App，也不會上傳到任何伺服器。<b>刪除主畫面上的圖示會一併刪除資料</b>，刪除前請先匯出完整備份。'
       : '你現在是用 Safari 分頁開啟，這裡的資料和主畫面 App 是<b>分開的兩份</b>，而且可能被系統清除。請改用主畫面上的「記帳本」圖示開啟。'}</p>
 
+    <details data-fold="cats" ${settingsUi.open.cats ? 'open' : ''}>
+    <summary class="card row"><h2 class="grow">分類管理</h2><span class="detail num">${store.activeCategories('expense').length + store.activeCategories('income').length} 個</span></summary>
+    <div class="seg" role="group" aria-label="分類類型" style="margin:8px 0">
+      <button data-ctype="expense" aria-pressed="${settingsUi.catType === 'expense'}">支出分類</button>
+      <button data-ctype="income" aria-pressed="${settingsUi.catType === 'income'}">收入分類</button>
+    </div>
+    <div class="card group">
+      ${cats.map((c) => `
+        <div class="row">
+          <button class="icon-pick" data-icon="${esc(c.id)}" aria-label="更換「${esc(c.name)}」的圖示">${esc(c.icon || store.DEFAULT_ICON)}</button>
+          <span class="grow">${esc(c.name)}</span>
+          <button class="link" data-rename="${esc(c.id)}">改名</button>
+          <button class="link" data-merge="${esc(c.id)}">合併</button>
+          <button class="del" data-archive="${esc(c.id)}">刪除</button>
+        </div>`).join('')}
+      <button class="row action" data-act="add-cat">＋ 新增分類</button>
+    </div>
+    <p class="foot">刪除分類後，舊紀錄會保留原本的分類名稱。「合併」會把紀錄全部移到另一個分類，再移除原分類。「其他」永遠排在最後。</p>
+    </details>
+
     <h2>關於</h2>
     <div class="card group">
       <div class="row"><span class="grow">版本</span><span class="detail">${APP_VERSION}</span></div>
@@ -1071,10 +1085,27 @@ function renderSettings() {
   });
 }
 
+/** 分類增減後重畫：上方「各分類預算」若展開也會增減一列，補上捲動差距，畫面才不會跳 */
+function renderCategoryChange() {
+  const top = () => $screen.querySelector('[data-fold="cats"]').getBoundingClientRect().top;
+  const before = top();
+  renderSettings();
+  window.scrollBy(0, top() - before);
+}
+
+// toggle 事件不會冒泡，要在捕捉階段接
+$screen.addEventListener('toggle', (e) => {
+  const key = e.target.dataset.fold;
+  if (key) settingsUi.open[key] = e.target.open;
+}, true);
+
 $screen.addEventListener('click', async (e) => {
   if (ui.tab !== 'settings') return;
   const b = e.target.closest('button');
   if (!b) return;
+  if (b.dataset.look) {
+    return safe(() => { store.setTheme(b.dataset.look); applyTheme(b.dataset.look); renderSettings(); });
+  }
   if (b.dataset.ctype) { settingsUi.catType = b.dataset.ctype; return renderSettings(); }
   if (b.dataset.rename) {
     const c = store.categoryById(b.dataset.rename);
@@ -1095,13 +1126,13 @@ $screen.addEventListener('click', async (e) => {
     return safe(() => {
       store.mergeCategory(c.id, to.id);
       toast(`已合併：${n} 筆紀錄移到「${to.name}」`);
-      renderSettings();
+      renderCategoryChange();
     });
   }
   if (b.dataset.archive) {
     const c = store.categoryById(b.dataset.archive);
     if (!confirm(`刪除分類「${c.name}」？舊紀錄會保留這個名稱。`)) return;
-    return safe(() => { store.archiveCategory(c.id); renderSettings(); });
+    return safe(() => { store.archiveCategory(c.id); renderCategoryChange(); });
   }
   const act = b.dataset.act;
   if (act === 'pin-on') {
@@ -1142,7 +1173,7 @@ $screen.addEventListener('click', async (e) => {
     const c = store.activeCategories(settingsUi.catType).find((x) => x.name === name.trim());
     const icon = await pickIcon(`「${c.name}」要用哪個圖示？`, c.icon);
     if (icon) safe(() => store.setCategoryIcon(c.id, icon));
-    return renderSettings();
+    return renderCategoryChange();
   }
   if (b.dataset.icon) {
     const c = store.categoryById(b.dataset.icon);
