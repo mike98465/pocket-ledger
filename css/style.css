@@ -346,6 +346,7 @@ span.del, span.link { display: flex; align-items: center; }
 .sheet {
   border: 0; padding: 0; margin: auto auto 0; width: 100%; max-width: 560px;
   max-height: min(92vh, 100dvh - 60px); /* 上方留給提示訊息，錯誤才不會被面板蓋住 */
+  scroll-padding-top: 72px; /* 用鍵盤切換焦點時，項目不會躲在固定的標題列後面 */
   border-radius: 20px 20px 0 0;
   background: var(--bg); color: var(--text);
   box-shadow: 0 0 0 1px var(--hairline); /* 深色時背景變暗後和面板幾乎同色，靠這條線分出邊界 */

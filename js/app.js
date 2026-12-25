@@ -779,6 +779,12 @@ function shiftPeriod(dir) {
   renderStats();
 }
 
+/** 打開面板並回到最上面：三種面板共用同一個元素，會留著上一個面板的捲動位置 */
+function openSheet() {
+  $sheet.showModal();
+  $sheet.scrollTop = 0;
+}
+
 // ---------- 分類選擇 ----------
 
 /** 跳出分類清單讓使用者挑（顯示每個分類的紀錄筆數）；回傳選到的分類，取消回傳 null */
@@ -806,7 +812,7 @@ function pickCategory(title, list, count) {
     };
     $sheet.onclose = () => resolve(null);
     $sheet.onchange = null;
-    $sheet.showModal();
+    openSheet();
   });
 }
 
@@ -834,7 +840,7 @@ function pickIcon(title, current) {
     };
     $sheet.onclose = () => resolve(null);
     $sheet.onchange = null;
-    $sheet.showModal();
+    openSheet();
   });
 }
 
@@ -969,7 +975,7 @@ function openEditor(id) {
   };
 
   draw();
-  $sheet.showModal();
+  openSheet();
 }
 
 // ---------- 設定畫面 ----------
