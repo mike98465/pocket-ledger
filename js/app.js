@@ -2,7 +2,7 @@ import {
   CURRENCIES, parseAmount, formatMoney, formatMinor, minorToInput, toTwd,
   localDate, monthKey, shiftMonth, monthSummary, toCsv, fromCsv, needsBackupReminder, draftProblem,
   SORT_MODES, sortItems, isDateSort, budgetStatus, budgetCrossing, monthSpending, BUDGET_WARN_RATIO,
-  periodSummary, periodRange, periodLabel, RANGE_MODES, evalExpression, hasOperator, suggestTitles, filterByCategory, latestMonth, visibleCategories,
+  periodSummary, periodRange, periodLabel, RANGE_MODES, evalExpression, hasOperator, applyKey, dropDecimals, suggestTitles, filterByCategory, latestMonth, visibleCategories,
   dateRangeSummary, normalizeDateRange, dateRangeLabel, isValidRate, isValidLocalDate, swipeDirection,
 } from './core.js';
 import * as store from './store.js';
@@ -12,7 +12,7 @@ import {
 
 const RATE_URL = 'https://open.er-api.com/v6/latest/USD';
 const RATE_MAX_AGE = 6 * 3600 * 1000;
-const APP_VERSION = 'v28'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
+const APP_VERSION = 'v29'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
 
 const $screen = document.getElementById('screen');
 const $sheet = document.getElementById('sheet');
@@ -178,6 +178,31 @@ function formatExpression(expr) {
   }).replace(/([+−×÷])/g, ' $1 ');
 }
 
+/** 金額顯示：輸入中的數字或算式；是算式就多一行計算結果或錯誤（記帳頁和編輯面板共用） */
+function amountHtml(input, type, currency) {
+  const display = input ? formatExpression(input) : '0';
+  const isExpr = hasOperator(input);
+  const { minor, error } = evalExpression(input, currency);
+  return `
+        <div class="amount num ${input ? type : 'empty'} ${isExpr ? 'expr' : display.length > 12 ? 'xlong' : display.length > 9 ? 'long' : ''}" aria-live="polite">
+          <span class="cur">${CURRENCIES[currency].symbol}</span>${display}
+        </div>
+        ${isExpr ? `<div class="expr-result num ${error ? 'bad' : ''}">${minor != null ? `= ${formatMoney(minor, currency)}` : error}</div>` : ''}`;
+}
+
+/** 計算機鍵盤（記帳頁和編輯面板共用），按鍵規則在 core.js 的 applyKey */
+function keypadHtml(currency) {
+  return `
+      <div class="keypad">
+        ${[['1', '2', '3', '÷'], ['4', '5', '6', '×'], ['7', '8', '9', '−'], ['.', '0', 'del', '+']].flat().map((k) => {
+          if (k === 'del') return `<button class="key" data-key="del" aria-label="刪除">${ICON.del}</button>`;
+          if (k === '.') return `<button class="key" data-key="." ${currency === 'TWD' ? 'disabled aria-label="台幣不用小數點"' : 'aria-label="小數點"'}>.</button>`;
+          if ('+−×÷'.includes(k)) return `<button class="key op" data-key="${k}" aria-label="${{ '+': '加', '−': '減', '×': '乘', '÷': '除' }[k]}">${k}</button>`;
+          return `<button class="key num" data-key="${k}">${k}</button>`;
+        }).join('')}
+      </div>`;
+}
+
 /** 項目建議：沒打字＝這個分類最近 3 個；有打字＝全部紀錄中相似的 */
 function suggestionsHtml() {
   const list = suggestTitles(store.get().transactions, {
@@ -238,11 +263,7 @@ function renderRecord() {
   const showBanner = needsBackupReminder({ txCount: s.transactions.length, ...s.meta });
   const catId = draftCategoryId();
   const catView = visibleCategories(store.activeCategories(draft.type), catId, ui.catsExpanded);
-  const cur = CURRENCIES[draft.currency];
   const amt = draftAmount();
-  const display = draft.input ? formatExpression(draft.input) : '0';
-  const isExpr = hasOperator(draft.input);
-  const evalResult = evalExpression(draft.input, draft.currency);
   lastSuggestions = suggestTitles(s.transactions, { type: draft.type, categoryId: catId, query: draft.note });
 
   $screen.innerHTML = `
@@ -265,10 +286,7 @@ function renderRecord() {
       </div>
 
       <div class="card amount-box">
-        <div class="amount num ${draft.input ? draft.type : 'empty'} ${isExpr ? 'expr' : display.length > 12 ? 'xlong' : display.length > 9 ? 'long' : ''}" aria-live="polite">
-          <span class="cur">${cur.symbol}</span>${display}
-        </div>
-        ${isExpr ? `<div class="expr-result num ${evalResult.error ? 'bad' : ''}">${evalResult.minor != null ? `= ${formatMoney(evalResult.minor, draft.currency)}` : evalResult.error}</div>` : ''}
+        ${amountHtml(draft.input, draft.type, draft.currency)}
         ${draft.currency === 'USD' ? `
           <div class="rate-line num">
             <span>${rateText(amt)}</span>
@@ -283,15 +301,7 @@ function renderRecord() {
       </div>
       <div class="suggest" aria-label="項目建議">${suggestionsHtml()}</div>
 
-
-      <div class="keypad">
-        ${[['1', '2', '3', '÷'], ['4', '5', '6', '×'], ['7', '8', '9', '−'], ['.', '0', 'del', '+']].flat().map((k) => {
-          if (k === 'del') return `<button class="key" data-key="del" aria-label="刪除">${ICON.del}</button>`;
-          if (k === '.') return `<button class="key" data-key="." ${draft.currency === 'TWD' ? 'disabled aria-label="台幣不用小數點"' : 'aria-label="小數點"'}>.</button>`;
-          if ('+−×÷'.includes(k)) return `<button class="key op" data-key="${k}" aria-label="${{ '+': '加', '−': '減', '×': '乘', '÷': '除' }[k]}">${k}</button>`;
-          return `<button class="key num" data-key="${k}">${k}</button>`;
-        }).join('')}
-      </div>
+      ${keypadHtml(draft.currency)}
       <!-- 分類放在計算機鍵盤下面、儲存鈕上面 -->
       <div class="cats" role="group" aria-label="分類">
         ${catView.list.map((c) => `
@@ -320,24 +330,7 @@ function renderRecord() {
 }
 
 function pressKey(k) {
-  const dec = CURRENCIES[draft.currency].decimals;
-  let s = draft.input;
-  const seg = s.split(/[+−×÷]/).pop(); // 目前正在打的數字
-  if (k === 'del') s = s.slice(0, -1);
-  else if ('+−×÷'.includes(k)) {
-    if (!s) return; // 不能以符號開頭
-    s = /[+−×÷]$/.test(s) ? s.slice(0, -1) + k : s.replace(/\.$/, '') + k; // 連按符號＝換符號
-    if (s.length > 40) return;
-  } else if (k === '.') {
-    if (!dec || seg.includes('.')) return;
-    s += seg ? '.' : '0.';
-  } else {
-    const [i, f] = seg.split('.');
-    if (f !== undefined && f.length >= dec) return;
-    if (f === undefined && i.length >= 9) return;
-    s = seg === '0' ? s.slice(0, -1) + k : s + k;
-  }
-  draft.input = s;
+  draft.input = applyKey(draft.input, k, draft.currency);
   renderRecord();
 }
 
@@ -351,7 +344,7 @@ $screen.addEventListener('click', (e) => {
     if (t.dataset.cur !== draft.currency) {
       draft.currency = t.dataset.cur;
       // 台幣不能有小數：切換時把小數拿掉
-      if (draft.currency === 'TWD') draft.input = draft.input.replace(/\.\d*/g, '');
+      if (draft.currency === 'TWD') draft.input = dropDecimals(draft.input);
     }
     return renderRecord();
   }
@@ -854,9 +847,13 @@ function openEditor(id) {
   if (!t) return;
   const seq = ++editorSeq;
   const e = { ...t };
-  // 使用者在欄位裡打的原文：重畫面板時照原樣放回去，存檔時才檢查
+  // 還沒存檔的輸入內容（金額可以是算式）：重畫面板時照原樣放回去，存檔時才檢查
   e._amt = minorToInput(t.amount, t.currency);
   e._rate = String(t.rate ?? '');
+  let untouched = true; // 還沒按過鍵盤：第一個數字會取代原金額
+
+  const amountField = () => amountHtml(e._amt, e.type, e.currency)
+    + (e._amt ? '' : '<div class="expr-result bad">請輸入金額</div>');
 
   const draw = () => {
     const cats = store.activeCategories(e.type);
@@ -865,7 +862,7 @@ function openEditor(id) {
     if (current && current.type === e.type && !cats.includes(current)) options.unshift(current); // 已刪除的分類仍可保留
     if (!options.some((c) => c.id === e.categoryId)) e.categoryId = options[0]?.id;
     $sheet.innerHTML = `
-      <form class="sheet-inner" method="dialog">
+      <div class="sheet-inner">
         <div class="sheet-head">
           <button type="button" data-act="close">取消</button>
           <h3 tabindex="-1" autofocus>修改紀錄</h3>
@@ -879,9 +876,10 @@ function openEditor(id) {
           <label class="field"><span>幣別</span>
             <select id="e-cur"><option ${e.currency === 'TWD' ? 'selected' : ''}>TWD</option><option ${e.currency === 'USD' ? 'selected' : ''}>USD</option></select>
           </label>
-          <label class="field"><span>金額</span>
-            <input id="e-amt" class="num" inputmode="decimal" value="${esc(e._amt)}">
-          </label>
+          <div class="field"><span>金額</span><div id="e-amt">${amountField()}</div></div>
+        </div>
+        ${keypadHtml(e.currency)}
+        <div class="card group">
           ${e.currency === 'USD' ? `<label class="field"><span>匯率</span>
             <input id="e-rate" class="num" inputmode="decimal" value="${esc(e._rate)}" placeholder="1 USD = ? TWD"></label>` : ''}
           <label class="field"><span>分類</span>
@@ -891,7 +889,7 @@ function openEditor(id) {
           <label class="field"><span>項目</span><input id="e-note" value="${esc(e.note)}" maxlength="40" placeholder="必填" required></label>
         </div>
         <button type="button" class="danger-btn" data-act="delete">刪除這筆</button>
-      </form>`;
+      </div>`;
   };
 
   const readForm = () => {
@@ -899,7 +897,6 @@ function openEditor(id) {
     e.categoryId = $sheet.querySelector('#e-cat').value;
     e.date = $sheet.querySelector('#e-date').value;
     e.note = $sheet.querySelector('#e-note').value;
-    e._amt = $sheet.querySelector('#e-amt').value;
     const r = $sheet.querySelector('#e-rate');
     if (r) e._rate = r.value;
   };
@@ -908,6 +905,13 @@ function openEditor(id) {
     const b = ev.target.closest('button');
     if (!b) {
       if (ev.target === $sheet) $sheet.close(); // 點背景關閉
+      return;
+    }
+    if (b.dataset.key) {
+      e._amt = applyKey(e._amt, b.dataset.key, e.currency, untouched);
+      untouched = false;
+      // 只更新金額：重畫整個面板會弄丟其他欄位還沒存的內容
+      $sheet.querySelector('#e-amt').innerHTML = amountField();
       return;
     }
     if (b.dataset.type) {
@@ -923,8 +927,8 @@ function openEditor(id) {
     }
     if (act === 'save') {
       readForm();
-      const amount = parseAmount(e._amt, e.currency);
-      if (amount == null) return toast(e.currency === 'TWD' ? '台幣金額要是正整數' : '美金金額最多 2 位小數');
+      const { minor: amount, error } = evalExpression(e._amt, e.currency);
+      if (amount == null) return toast(error || '請輸入金額');
       if (!e.note.trim()) {
         $sheet.querySelector('#e-note').focus();
         return toast('項目不能空白');
@@ -951,7 +955,7 @@ function openEditor(id) {
     if (ev.target.id !== 'e-cur') return;
     readForm();
     // 換幣別：金額欄位保留使用者輸入；換成 TWD 去掉小數
-    if (e.currency === 'TWD') e._amt = e._amt.split('.')[0];
+    if (e.currency === 'TWD') e._amt = dropDecimals(e._amt);
     draw();
     if (e.currency !== 'USD' || e._rate) return;
     const r = await ensureRate();

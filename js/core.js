@@ -258,6 +258,29 @@ export function evalExpression(expr, currency) {
   return { minor: Number(minor), error: '' };
 }
 
+/**
+ * 計算機按鍵：回傳按下 key 之後的輸入內容，不能按的就原樣回傳。
+ * key：0-9、.、del、+−×÷。replace：input 是既有金額，按數字或小數點時重新輸入，不接在後面。
+ */
+export function applyKey(input, key, currency, replace = false) {
+  const { decimals } = CURRENCIES[currency];
+  if (key === 'del') return input.slice(0, -1);
+  if (Object.hasOwn(OPS, key)) {
+    if (!input) return input; // 不能以符號開頭
+    const s = /[+−×÷]$/.test(input) ? input.slice(0, -1) + key : input.replace(/\.$/, '') + key; // 連按符號＝換符號
+    return s.length > 40 ? input : s;
+  }
+  const s = replace ? '' : input;
+  const seg = s.split(/[+−×÷]/).pop(); // 目前正在打的數字
+  if (key === '.') return !decimals || seg.includes('.') ? input : s + (seg ? '.' : '0.');
+  const [int, frac] = seg.split('.');
+  if (frac !== undefined ? frac.length >= decimals : int.length >= 9) return input;
+  return seg === '0' ? s.slice(0, -1) + key : s + key;
+}
+
+/** 換成台幣時拿掉小數；算式裡的每個數字都處理 */
+export const dropDecimals = (expr) => expr.replace(/\.\d*/g, '');
+
 // ---------- 項目建議 ----------
 
 /**

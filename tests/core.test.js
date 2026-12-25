@@ -483,3 +483,58 @@ test('swipeDirection：只有一個點或沒有點', () => {
   assert.equal(swipe(), 0);
   assert.equal(swipeDirection([]), 0);
 });
+
+// ---------- 計算機按鍵（記帳頁和修改紀錄共用） ----------
+
+const { applyKey, dropDecimals, minorToInput: toInput } = await import('../js/core.js');
+/** 從空白開始依序按鍵 */
+const press = (keys, currency = 'TWD', start = '') => keys.reduce((s, k) => applyKey(s, k, currency), start);
+/** 修改既有金額：只有第一個按鍵帶 replace */
+const edit = (start, keys, currency = 'TWD') => press(keys.slice(1), currency, applyKey(start, keys[0], currency, true));
+
+test('applyKey：修改既有金額，先按數字取代、先按符號接著算、先按刪除改原金額', () => {
+  assert.equal(edit('350', ['4', '2', '0']), '420');
+  assert.equal(edit('350', ['+', '5', '0']), '350+50');
+  assert.equal(evalExpression(edit('350', ['+', '5', '0']), 'TWD').minor, 400);
+  assert.equal(edit('350', ['del']), '35');
+  assert.equal(edit('350', ['del', '9']), '359');
+  assert.equal(edit('350', ['del', 'del', 'del']), '');
+  assert.equal(edit('5', ['5', '5']), '55'); // 第一鍵和原金額相同，也算已經取代
+  assert.equal(edit('12.50', ['.', '5'], 'USD'), '0.5');
+  assert.equal(edit('350', ['.']), '350'); // 按了無效的鍵，原金額不能不見
+  assert.equal(edit('12.50', ['÷', '2'], 'USD'), '12.50÷2');
+  assert.equal(edit('100000000000', ['5']), '5'); // 超過 9 位的既有金額也能取代
+  assert.equal(edit('100000000000', ['+', '1']), '100000000000+1');
+});
+
+test('applyKey：符號、小數點、長度的限制', () => {
+  for (const op of ['+', '−', '×', '÷']) assert.equal(applyKey('', op, 'TWD'), '');
+  assert.equal(press(['5', '+', '×']), '5×');
+  assert.equal(press(['5', '.', '+'], 'USD'), '5+');
+  assert.equal(press(['5', '.', '2']), '52'); // 台幣不收小數點
+  assert.equal(press(['1', '.', '2', '3', '4', '.'], 'USD'), '1.23');
+  assert.equal(press(['5', '+', '.', '5'], 'USD'), '5+0.5');
+  assert.equal(press(['0', '0', '7']), '7');
+  assert.equal(press([...'1234567890']), '123456789');
+  assert.equal(press([...'1234567890+1234567890']), '123456789+123456789');
+  const s39 = '123456789+123456789+123456789+123456789';
+  assert.equal(applyKey(s39, '+', 'TWD'), `${s39}+`); // 剛好 40 字
+  assert.equal(applyKey(`${s39}1`, '+', 'TWD'), `${s39}1`);
+  assert.equal(applyKey('', 'del', 'TWD'), '');
+});
+
+test('既有金額沒改就儲存，數值不變（含上限）', () => {
+  for (const currency of ['TWD', 'USD']) {
+    for (const minor of [1, 7, 50, 350, 1250, 100_000_001, MAX_MINOR - 1, MAX_MINOR]) {
+      assert.deepEqual(evalExpression(toInput(minor, currency), currency), { minor, error: '' });
+    }
+  }
+});
+
+test('dropDecimals：美金換台幣時，算式裡每個數字都去掉小數，不截斷算式', () => {
+  assert.equal(dropDecimals('12.50+3.25'), '12+3');
+  assert.equal(dropDecimals('12.×3.5−'), '12×3−');
+  assert.equal(dropDecimals('0.50'), '0');
+  assert.equal(evalExpression(dropDecimals('0.50'), 'TWD').error, '金額要大於 0');
+  assert.equal(dropDecimals('350'), '350');
+});
