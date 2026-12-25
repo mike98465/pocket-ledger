@@ -345,13 +345,16 @@ span.del, span.link { display: flex; align-items: center; }
 /* ---------- 編輯面板 ---------- */
 .sheet {
   border: 0; padding: 0; margin: auto auto 0; width: 100%; max-width: 560px;
-  max-height: 92vh; border-radius: 20px 20px 0 0;
+  max-height: min(92vh, 100dvh - 60px); /* 上方留給提示訊息，錯誤才不會被面板蓋住 */
+  scroll-padding-top: 72px; /* 用鍵盤切換焦點時，項目不會躲在固定的標題列後面 */
+  border-radius: 20px 20px 0 0;
   background: var(--bg); color: var(--text);
   box-shadow: 0 0 0 1px var(--hairline); /* 深色時背景變暗後和面板幾乎同色，靠這條線分出邊界 */
 }
 .sheet::backdrop { background: rgba(6, 16, 11, 0.5); }
 .sheet-inner { padding: 12px calc(env(safe-area-inset-right) + 16px) calc(env(safe-area-inset-bottom) + 16px) calc(env(safe-area-inset-left) + 16px); display: flex; flex-direction: column; gap: 10px; }
-.sheet-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+/* 內容比面板高、往下捲時，儲存鈕仍看得到 */
+.sheet-head { position: sticky; top: 0; z-index: 1; margin-top: -12px; padding-top: 12px; background: var(--bg); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .sheet-head h3 { margin: 0; min-width: 0; font-size: 17px; text-align: center; outline: none; overflow-wrap: anywhere; }
 .sheet-head button { flex: none; min-width: 44px; min-height: 44px; color: var(--accent); font-size: 16px; padding: 6px 2px; }
 .sheet-head .primary { font-weight: 700; padding: 6px 16px; border-radius: 22px; background: var(--accent); color: var(--accent-ink); }
@@ -360,7 +363,10 @@ span.del, span.link { display: flex; align-items: center; }
 .field:focus-within { outline: 2px solid var(--accent); outline-offset: -2px; }
 .field > span { width: 56px; color: var(--text-2); font-size: 15px; flex: none; }
 .field input, .field select { flex: 1; min-width: 0; min-height: 44px; border: 0; background: none; outline: none; font-size: 16px; text-align: right; }
-.field input#e-amt { font-family: var(--font-num); font-size: 22px; font-weight: 600; }
+/* 先留好計算結果那一行的高度，按運算符號時鍵盤才不會往下跳 */
+#e-amt { flex: 1; min-width: 0; min-height: 76px; padding: 6px 0; text-align: right; }
+#e-amt .amount { font-size: 28px; line-height: 1.2; }
+#e-amt .amount.expr, #e-amt .amount.xlong { font-size: 22px; }
 .field select { text-align-last: right; }
 .field .hint { font-size: 13px; color: var(--text-3); }
 .danger-btn { min-height: 48px; border-radius: 14px; background: var(--card); border: 1px solid var(--danger); color: var(--danger); font-size: 16px; font-weight: 600; }
