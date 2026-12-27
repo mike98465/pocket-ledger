@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   parseAmount, formatMoney, toTwd, monthSummary, shiftMonth,
   toCsv, fromCsv, parseCsv, needsBackupReminder, latestMonth, periodRange,
-  evalExpression, isValidRate,
+  evalExpression, isValidRate, searchTransactions, periodSummary,
 } from '../js/core.js';
 
 test('evalExpression：用分數精確計算，剛好 .5 分要進位', () => {
@@ -537,4 +537,54 @@ test('dropDecimals：美金換台幣時，算式裡每個數字都去掉小數�
   assert.equal(dropDecimals('0.50'), '0');
   assert.equal(evalExpression(dropDecimals('0.50'), 'TWD').error, '金額要大於 0');
   assert.equal(dropDecimals('350'), '350');
+});
+
+test('searchTransactions：部分符合、大小寫、全半形、空白、多個關鍵字、特殊字元', () => {
+  const items = [
+    { note: '薔薇花束', categoryName: '購物' },
+    { note: 'Costco 牛奶', categoryName: '餐飲' },
+    { note: '', categoryName: '餐飲' },
+    { note: 'ＶＯＯ　股息', categoryName: '投資' },
+    { note: '50% (off).* <b>', categoryName: '購物' },
+  ];
+  const find = (q) => searchTransactions(items, q).map((t) => items.indexOf(t));
+  assert.deepEqual(find('薇花'), [0]);
+  assert.deepEqual(find(' ＣＯＳＴＣＯ　'), [1]);
+  assert.deepEqual(find('voo'), [3]);
+  assert.deepEqual(find('牛奶 cost'), [1]); // 不管順序
+  assert.deepEqual(find('股息　voo'), [3]); // 全形空白隔開
+  assert.deepEqual(find('牛奶 薔'), []); // 每個都要符合
+  assert.deepEqual(find('餐飲'), [2]); // 有項目名稱就不看分類
+  assert.deepEqual(find('.*'), [4]); // 不是正規表示式
+  assert.deepEqual(find('<B>'), [4]);
+  assert.deepEqual(find('('), [4]);
+  for (const q of ['', '  ', '　', undefined]) assert.equal(find(q).length, 5);
+});
+
+test('searchTransactions：欄位缺漏不出錯，也不會比對到 undefined／null', () => {
+  const items = [{ categoryName: '餐飲' }, { note: null, categoryName: '餐飲' }, { note: ' ', categoryName: '餐飲' }, { note: '茶' }, {}];
+  assert.deepEqual(searchTransactions(items, '餐'), items.slice(0, 3));
+  assert.deepEqual(searchTransactions(items, 'undefined'), []);
+  assert.deepEqual(searchTransactions(items, 'null'), []);
+});
+
+test('搜尋結果只算期間內（含起訖日），收入與支出分開、美金用存下的台幣換算值', () => {
+  const tx = (date, type, currency, amount, twd, note = '薔薇') => (
+    { date, type, currency, amount, twd, note, categoryId: 'c', categoryName: '其他', createdAt: `${date}T00:00:00.000Z` });
+  const all = [
+    tx('2028-01-31', 'expense', 'TWD', 1, 1),
+    tx('2028-02-01', 'expense', 'TWD', 680, 680),
+    tx('2028-02-15', 'expense', 'USD', 1250, 406),
+    tx('2028-02-15', 'expense', 'TWD', 5000, 5000, '午餐'),
+    tx('2028-02-29', 'income', 'USD', 10000, 3250), // 閏日
+    tx('2028-03-01', 'income', 'TWD', 7, 7),
+  ];
+  const found = searchTransactions(all, '薔');
+  const pick = ({ income, expense, items }) => [expense, income, items.length];
+  assert.deepEqual(pick(periodSummary(found, '2028-02', '2028-02')), [1086, 3250, 3]);
+  assert.deepEqual(pick(periodSummary(found, '2028-01', '2028-03')), [1087, 3257, 5]);
+  assert.deepEqual(pick(dateRangeSummary(found, '2028-02-01', '2028-02-29')), [1086, 3250, 3]);
+  assert.deepEqual(pick(dateRangeSummary(found, '2028-02-02', '2028-02-28')), [406, 0, 1]);
+  assert.deepEqual(pick(dateRangeSummary(found, '2028-02-15', '2028-02-15')), [406, 0, 1]);
+  assert.deepEqual(pick(periodSummary(found, '2027-01', '2027-12')), [0, 0, 0]);
 });

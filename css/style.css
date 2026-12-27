@@ -223,6 +223,20 @@ h2 { font-size: 14px; font-weight: 600; color: var(--text-2); margin: 24px 4px 8
 .custom-range label { flex: 1 1 140px; min-width: 0; display: flex; align-items: center; gap: 6px; font-size: 14px; color: var(--text-2); border-radius: 8px; }
 .custom-range input { flex: 1; min-width: 0; min-height: 44px; font-size: 16px; color: var(--text); background: transparent; border: 0; }
 .month-nav h1.long { font-size: 20px; }
+/* 搜尋欄 */
+.search-box { display: flex; align-items: center; padding: 0 4px 0 12px; margin-bottom: 8px; }
+.search-box:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* 字級至少 16px，iOS 點選時才不會自動放大畫面 */
+.search-box input { flex: 1; min-width: 0; min-height: 44px; padding: 0; font-size: 16px; border: 0; background: none; outline: none; -webkit-appearance: none; appearance: none; }
+.search-box input::-webkit-search-cancel-button { display: none; }
+.search-box input::placeholder { color: var(--text-3); opacity: 1; }
+.search-box button { flex: none; min-width: 44px; min-height: 44px; padding: 0 8px; color: var(--accent); font-size: 15px; font-weight: 600; }
+.search-box input:placeholder-shown + button { display: none; }
+.list-head.search-head { margin-top: 4px; } /* 鍵盤彈出後至少看得到兩筆 */
+.search-sum { display: flex; flex-wrap: wrap; gap: 0 10px; min-width: 0; margin: 0 4px; font-size: 14px; color: var(--text-2); }
+.search-sum > span + span { white-space: nowrap; } /* 標籤和金額不拆成兩行；期間太長時可以換行 */
+.search-sum .expense { color: var(--expense); }
+.search-sum .income { color: var(--income); }
 .save {
   min-height: 52px; border-radius: 14px; background: var(--accent); color: var(--accent-ink);
   border: 2px solid var(--accent);

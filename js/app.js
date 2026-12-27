@@ -2,7 +2,7 @@ import {
   CURRENCIES, parseAmount, formatMoney, formatMinor, minorToInput, toTwd,
   localDate, monthKey, shiftMonth, monthSummary, toCsv, fromCsv, needsBackupReminder, draftProblem,
   SORT_MODES, sortItems, isDateSort, budgetStatus, budgetCrossing, monthSpending, BUDGET_WARN_RATIO,
-  periodSummary, periodRange, periodLabel, RANGE_MODES, evalExpression, hasOperator, applyKey, dropDecimals, suggestTitles, filterByCategory, latestMonth, visibleCategories,
+  periodSummary, periodRange, periodLabel, RANGE_MODES, evalExpression, hasOperator, applyKey, dropDecimals, suggestTitles, filterByCategory, searchTransactions, latestMonth, visibleCategories,
   dateRangeSummary, normalizeDateRange, dateRangeLabel, isValidRate, isValidLocalDate, swipeDirection,
 } from './core.js';
 import * as store from './store.js';
@@ -12,7 +12,7 @@ import {
 
 const RATE_URL = 'https://open.er-api.com/v6/latest/USD';
 const RATE_MAX_AGE = 6 * 3600 * 1000;
-const APP_VERSION = 'v29'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
+const APP_VERSION = 'v30'; // 要和 sw.js 的 VERSION 一致（有測試檢查）
 
 const $screen = document.getElementById('screen');
 const $sheet = document.getElementById('sheet');
@@ -122,6 +122,7 @@ const ui = {
   tab: 'record',
   month: monthKey(localDate()),
   focusCat: null,
+  query: '', // 統計頁搜尋字；只留在記憶體，換頁保留、重開 App 清空
   catsExpanded: false, // 記帳頁分類是否展開（預設只顯示 3 排）
 };
 
@@ -546,7 +547,7 @@ function donutSvg(byCategory, total, colorOf, label) {
 
 /** 明細的一列。showDate：依金額排序時在標題下方標出日期。 */
 function txRow(t, showDate) {
-  const [, m, d] = t.date.split('-').map(Number);
+  const [y, m, d] = t.date.split('-').map(Number);
   return `
     <button class="tx" data-tx="${esc(t.id)}">
       <span class="tx-icon" aria-hidden="true">${esc(store.categoryById(t.categoryId)?.icon || store.DEFAULT_ICON)}</span>
@@ -555,7 +556,7 @@ function txRow(t, showDate) {
           <span class="title">${esc(t.note || t.categoryName)}</span>
           ${t.note ? `<span class="chip">${esc(t.categoryName)}</span>` : ''}
         </div>
-        ${showDate ? `<div class="when num">${m}/${d}</div>` : ''}
+        ${showDate ? `<div class="when num">${y === new Date().getFullYear() ? '' : `${y}/`}${m}/${d}</div>` : ''}
       </span>
       <span class="money num">
         <div class="main ${t.type}">${t.type === 'income' ? '+' : '-'}${formatMoney(t.amount, t.currency)}</div>
@@ -564,7 +565,20 @@ function txRow(t, showDate) {
     </button>`;
 }
 
-function renderStats() {
+/**
+ * 搜尋欄只在進入統計頁時建立一次，之後只換它上面的期間和下面的內容：重建輸入框會打斷注音選字、收起鍵盤。
+ * keepPeriod：打字時不重畫期間按鈕。選字到一半去點期間，選字會先結束並觸發搜尋，按鈕若被換掉那一下就點空了。
+ */
+function renderStats({ keepPeriod = false } = {}) {
+  if (!$screen.querySelector('#stats-q')) {
+    $screen.innerHTML = `
+      <div id="stats-period"></div>
+      <div class="card search-box">
+        <input type="search" id="stats-q" value="${esc(ui.query)}" placeholder="搜尋這段期間的項目" autocomplete="off" enterkeyhint="search" aria-label="搜尋這段期間的項目">
+        <button type="button" data-clear-search aria-label="清除搜尋">清除</button>
+      </div>
+      <div id="stats-body"></div>`;
+  }
   const s = store.get();
   // 圓餅圖順序 = 分類清單順序（「其他」最後），顏色跟分類走
   const orderOf = (type) => {
@@ -583,9 +597,12 @@ function renderStats() {
   const custom = rangeMode === 'custom';
   const cr = custom ? normalizeDateRange(s.meta.customStart, s.meta.customEnd, localDate()) : null;
   const range = custom ? null : periodRange(rangeMode, ui.month, s.transactions);
+  // 搜尋時，合計和明細都只算這段期間內符合的紀錄（沒有搜尋字就是全部）
+  const searching = ui.query.trim() !== '';
+  const found = searchTransactions(s.transactions, ui.query);
   const sum = custom
-    ? dateRangeSummary(s.transactions, cr.start, cr.end, ordered)
-    : periodSummary(s.transactions, range.startKey, range.endKey, ordered);
+    ? dateRangeSummary(found, cr.start, cr.end, ordered)
+    : periodSummary(found, range.startKey, range.endKey, ordered);
   const isThisMonth = ui.month >= lastMonth;
   const single = !custom && range.months === 1 && rangeMode !== 'all';
   const title = custom ? dateRangeLabel(cr.start, cr.end, new Date().getFullYear()) : periodLabel(range.startKey, range.endKey);
@@ -600,8 +617,8 @@ function renderStats() {
     : seriesColor(store.categoryById(id)));
   const focus = chartList.find((c) => c.categoryId === ui.focusCat);
   const focusCat = ui.focusCat ? store.categoryById(ui.focusCat) : null;
-  // 點了支出分類：明細只列出這段期間該分類的支出
-  const filtered = filterByCategory(sum.items, ui.focusCat);
+  // 點了支出分類：明細只列出這段期間該分類的支出（搜尋時不套用，清除搜尋後恢復）
+  const filtered = filterByCategory(sum.items, searching ? null : ui.focusCat);
 
   const sortMode = Object.hasOwn(SORT_MODES, s.meta.sortMode ?? '') ? s.meta.sortMode : 'newest';
   const sorted = sortItems(filtered.items, sortMode);
@@ -616,7 +633,7 @@ function renderStats() {
     }
   }
 
-  $screen.innerHTML = `
+  if (!keepPeriod) $screen.querySelector('#stats-period').innerHTML = `
     <div class="month-nav">
       <h1 class="${single ? '' : 'long'}">${title}</h1>
       ${rangeMode === 'all' || custom ? '' : `
@@ -633,7 +650,23 @@ function renderStats() {
       <label><span>從</span><input type="date" id="range-start" value="${esc(cr.start)}" max="9999-12-31" aria-label="開始日期"></label>
       <label><span>到</span><input type="date" id="range-end" value="${esc(cr.end)}" max="9999-12-31" aria-label="結束日期"></label>
     </div>` : ''}
+  `;
 
+  const sortPicker = `
+      <label class="sort-picker">
+        <span class="sr-only">排序</span>
+        <select id="sort-mode" aria-label="明細排序">
+          ${Object.entries(SORT_MODES).map(([k, label]) => `<option value="${k}" ${k === sortMode ? 'selected' : ''}>${label}</option>`).join('')}
+        </select>
+      </label>`;
+  const sumPart = (type, word) => (sum[type] ? `<span>${word} <b class="${type}">${formatMoney(sum[type], 'TWD')}</b></span>` : '');
+  const top = searching ? `
+    <div class="list-head search-head">
+      <div class="search-sum num" role="status">
+        <span>${title}</span><span>${filtered.count} 筆</span>${sumPart('expense', '支出')}${sumPart('income', '收入')}
+      </div>
+      ${sortPicker}
+    </div>` : `
     <div class="tiles">
       <div class="card tile"><div class="label">收入 NT$</div><div class="value num" style="--len:${formatMinor(sum.income, 'TWD').length};color:var(--income)">${formatMinor(sum.income, 'TWD')}</div></div>
       <div class="card tile"><div class="label">支出 NT$</div><div class="value num" style="--len:${formatMinor(sum.expense, 'TWD').length};color:var(--expense)">${formatMinor(sum.expense, 'TWD')}</div></div>
@@ -674,20 +707,20 @@ function renderStats() {
 
     <div class="list-head">
       <h2>明細（點一筆可以修改）</h2>
-      <label class="sort-picker">
-        <span class="sr-only">排序</span>
-        <select id="sort-mode" aria-label="明細排序">
-          ${Object.entries(SORT_MODES).map(([k, label]) => `<option value="${k}" ${k === sortMode ? 'selected' : ''}>${label}</option>`).join('')}
-        </select>
-      </label>
+      ${sortPicker}
     </div>
     ${focusCat ? `
       <div class="card filter-bar" role="status">
         <span class="f-label">${catIcon(focusCat)}<b>${esc(focusCat.name)}</b></span>
         <span class="f-sum num">${filtered.count} 筆 · <span style="color:var(--${chartType})">${formatMoney(filtered.total, 'TWD')}</span></span>
         <button class="f-clear" data-clear-filter aria-label="取消篩選，顯示全部">✕ 顯示全部</button>
-      </div>` : ''}
-    ${!sorted.length ? `<div class="card empty-state">${focusCat ? `${periodWord}沒有「${esc(focusCat.name)}」的${chartWord}` : `${periodWord}還沒有紀錄。到「記帳」記第一筆吧！`}</div>`
+      </div>` : ''}`;
+  const emptyText = searching
+    ? `${title}找不到「${esc(ui.query.trim())}」<br>${rangeMode === 'all' ? '已經找過全部期間，可以換個關鍵字' : '可以換期間再找，例如「全部」'}`
+    : focusCat ? `${periodWord}沒有「${esc(focusCat.name)}」的${chartWord}` : `${periodWord}還沒有紀錄。到「記帳」記第一筆吧！`;
+
+  $screen.querySelector('#stats-body').innerHTML = `${top}
+    ${!sorted.length ? `<div class="card empty-state">${emptyText}</div>`
       : isDateSort(sortMode) ? days.map((d) => `
       <div class="day-head"><span>${dayLabel(d.date)}</span><span class="num" style="color:${d.net < 0 ? 'var(--expense)' : 'var(--income)'}">${d.net >= 0 ? '+' : ''}${formatMoney(d.net, 'TWD')}</span></div>
       <div class="card list">${d.items.map((t) => txRow(t, false)).join('')}</div>`).join('')
@@ -719,8 +752,30 @@ $screen.addEventListener('change', (e) => {
   renderStats();
 });
 
+// 搜尋：選字中（isComposing）先不找，選完由 compositionend 補上
+function onSearch(e) {
+  if (e.target.id !== 'stats-q' || e.isComposing) return;
+  ui.query = e.target.value;
+  renderStats({ keepPeriod: true });
+}
+$screen.addEventListener('input', onSearch);
+$screen.addEventListener('compositionend', onSearch);
+$screen.addEventListener('keydown', (e) => {
+  // 按搜尋鍵收起鍵盤看結果。Safari 按 Enter 選字時 isComposing 是 false，要另外看 keyCode 229
+  if (e.target.id === 'stats-q' && e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) e.target.blur();
+});
+
 $screen.addEventListener('click', (e) => {
   if (ui.tab !== 'stats') return;
+  if (e.target.closest('[data-clear-search]')) {
+    const q = $screen.querySelector('#stats-q');
+    q.blur(); // 先結束還沒選完的字，不然清掉後又跑回來
+    q.value = '';
+    ui.query = '';
+    renderStats();
+    if (e.detail === 0) q.focus(); // 用鍵盤或 VoiceOver 按：按鈕會消失，把焦點放回搜尋欄
+    return;
+  }
   const m = e.target.closest('[data-month]');
   if (m) { shiftPeriod(Number(m.dataset.month)); return; }
   const r = e.target.closest('[data-range]');
@@ -747,14 +802,18 @@ $screen.addEventListener('click', (e) => {
     return;
   }
   const tx = e.target.closest('[data-tx]');
-  if (tx) openEditor(tx.dataset.tx);
+  if (tx) {
+    $screen.querySelector('#stats-q').blur(); // 不然關閉面板時焦點回到搜尋欄，手機鍵盤又跳出來
+    openEditor(tx.dataset.tx);
+  }
 });
 
 // 左右滑動換月份（只看單指；是不是捲動由 swipeDirection 判斷）
 let swipePoints = null;
 const touchPoint = (t) => ({ x: t.clientX, y: t.clientY });
 $screen.addEventListener('touchstart', (e) => {
-  swipePoints = ui.tab === 'stats' && e.touches.length === 1 ? [touchPoint(e.touches[0])] : null;
+  // 在搜尋欄裡橫拖是移動游標，不換期間
+  swipePoints = ui.tab === 'stats' && e.touches.length === 1 && e.target.id !== 'stats-q' ? [touchPoint(e.touches[0])] : null;
 }, { passive: true });
 $screen.addEventListener('touchmove', (e) => {
   if (e.touches.length > 1) swipePoints = null;
@@ -1557,7 +1616,9 @@ $sheet.addEventListener('close', () => setTimeout(reloadIfIdle, 1500));
 
 function reloadIfIdle() {
   if (!updateReady) return;
-  const busy = draft.input || draft.note.trim() || $sheet.open;
+  // 搜尋欄選字中的文字還沒進 ui.query，所以也看輸入框
+  const searching = ui.query.trim() || $screen.querySelector('#stats-q')?.value.trim();
+  const busy = draft.input || draft.note.trim() || searching || $sheet.open;
   if (busy) return;
   if (!locked) markUnlocked();
   location.reload();
