@@ -353,6 +353,20 @@ export function filterByCategory(items, categoryId) {
   return { items: list, total: list.reduce((n, t) => n + t.twd, 0), count: list.length };
 }
 
+/**
+ * 用關鍵字找紀錄：只看項目名稱，沒有項目名稱的舊紀錄才看分類名稱（和明細標題一致）。
+ * 部分符合、不分大小寫和全半形；用空白隔開的每個字都要符合。沒有關鍵字就全部回傳。
+ */
+export function searchTransactions(items, query) {
+  const norm = (s) => String(s ?? '').normalize('NFKC').toLowerCase().trim();
+  const words = norm(query).split(/\s+/).filter(Boolean);
+  if (!words.length) return items;
+  return items.filter((t) => {
+    const text = norm(t.note) || norm(t.categoryName);
+    return words.every((w) => text.includes(w));
+  });
+}
+
 // ---------- 明細排序 ----------
 
 export const SORT_MODES = {
